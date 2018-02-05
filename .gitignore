@@ -42,6 +42,7 @@ app/release
 app/.cxx
 app/pro
 app/free
+app/amazon
 
 # Intellij project files
 .idea/
