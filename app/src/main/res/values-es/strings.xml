@@ -814,6 +814,10 @@
     <string name="clearTexturePack_message">Seleccione el paquete de texturas que borrar</string>
     <string name="confirmClearData_message">¿Seguro que quieres borrar el paquete de texturas de alta resolución seleccionado?</string>
     <string name="confirmRemoveFromLibrary_message">¿Seguro que desea eliminar ese juego de la librería?</string>
+    <string name="confirmRate">Califica Mupen64Plus FZ</string>
+    <string name="confirmPleaseRate">Si le gusta usar Mupen64plus FZ, por favor tómese un momento para calificarlo. ¡Gracias por su apoyo!</string>
+    <string name="confirmRemindMeLater">Recuérdame más tarde</string>
+    <string name="confirmNoThanks">No, gracias</string>
 
     <!-- Corrupt Installation Warning -->
     <string name="invalidInstall_message">Mupen64 Plus AE no está instalado correctamente. Por favor, prueba reinstalando la aplicación.</string>

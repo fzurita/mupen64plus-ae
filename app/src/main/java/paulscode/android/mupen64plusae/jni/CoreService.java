@@ -136,9 +136,9 @@ public class CoreService extends Service implements CoreInterface.OnFpsChangedLi
     private static final String TAG = "CoreService";
 
     public static final String COMPLETE_EXTENSION = "complete";
-    public static final String SERVICE_EVENT = "M64P_SERVICE_EVENT";
-    public static final String SERVICE_RESUME = "M64P_SERVICE_RESUME";
-    public static final String SERVICE_QUIT = "M64P_SERVICE_QUIT";
+    public static final String SERVICE_EVENT = "M64P_SERVICE_EVENT_FZ";
+    public static final String SERVICE_RESUME = "M64P_SERVICE_RESUME_FZ";
+    public static final String SERVICE_QUIT = "M64P_SERVICE_QUIT_FZ";
     public static final String ACTION_STOP = "M64P_CORE_SERVICE_STOP";
     public static final String ACTION_FORCE_EXIT = "M64P_CORE_SERVICE_FORCE_EXIT";
     final static String NOTIFICATION_CHANNEL_ID = "CoreServiceChannel";
