@@ -70,7 +70,7 @@ import paulscode.android.mupen64plusae.game.ShaderLoader;
 import paulscode.android.mupen64plusae.persistent.AppData;
 import paulscode.android.mupen64plusae.persistent.GamePrefs;
 import paulscode.android.mupen64plusae.persistent.GlobalPrefs;
-import paulscode.android.mupen64plusae.jni.RetroAchievementsManager;
+import paulscode.android.mupen64plusae.task.SyncToGoogleDriveService;
 import paulscode.android.mupen64plusae.util.CountryCode;
 import paulscode.android.mupen64plusae.util.FileUtil;
 import paulscode.android.mupen64plusae.util.PixelBuffer;
@@ -1129,6 +1129,11 @@ public class CoreService extends Service implements CoreInterface.OnFpsChangedLi
 
                 if (coreStarted) {
                     mCoreInterface.emuShutdown();
+                }
+
+                if (loadingSuccess) {
+                    // Sync to Google Drive
+                    SyncToGoogleDriveService.syncToGoogleDrive(getApplicationContext(), mGamePrefs.getGameDataDirName(), mRomGoodName, mRomHeaderName);
                 }
 
                 mCoreStarted = false;
