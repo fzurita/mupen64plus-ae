@@ -9,7 +9,7 @@ android {
     buildFeatures.buildConfig = true
 
     defaultConfig {
-        applicationId = "org.mupen64plusae.v3.alpha"
+        applicationId = "org.mupen64plusae.v3.fzurita"
         ndk {
             abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"
         }
