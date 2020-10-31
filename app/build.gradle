@@ -1,4 +1,6 @@
 apply plugin: 'com.android.application'
+apply plugin: 'com.google.gms.google-services'
+apply plugin: 'com.google.firebase.crashlytics'
 apply from: '../build_common/version_common.gradle'
 
 android {
@@ -27,6 +29,10 @@ android {
             ndk {
                 debugSymbolLevel = 'FULL'
             }
+            firebaseCrashlytics {
+                nativeSymbolUploadEnabled true
+                unstrippedNativeLibsDir "build/tmp/libs"
+            }
         }
         debug {
             minifyEnabled false
@@ -36,7 +42,44 @@ android {
             ndk {
                 debugSymbolLevel = 'FULL'
             }
+            firebaseCrashlytics {
+                nativeSymbolUploadEnabled true
+                unstrippedNativeLibsDir "build/tmp/libs"
+            }
         }
+    }
+
+    task createLibsFolder {
+        doLast {
+            mkdir 'build/tmp/libs'
+        }
+    }
+
+    task copyLibsTask (type: Copy) {
+        setDuplicatesStrategy(DuplicatesStrategy.EXCLUDE)
+        from "../ndkLibs/release",
+                "../ae-bridge/build/intermediates/library_jni/release/jni",
+                "../mupen64plus-audio-android/build/intermediates/library_jni/release/jni",
+                "../mupen64plus-core/build/intermediates/library_jni/release/jni",
+                "../mupen64plus-input-android/build/intermediates/library_jni/release/jni",
+                "../mupen64plus-input-raphnet/build/intermediates/library_jni/release/jni",
+                "../mupen64plus-rsp-cxd4/build/intermediates/library_jni/release/jni",
+                "../mupen64plus-rsp-hle/build/intermediates/library_jni/release/jni",
+                "../mupen64plus-rsp-parallel/build/intermediates/library_jni/release/jni",
+                "../mupen64plus-video-angrylion-plus/build/intermediates/library_jni/release/jni",
+                "../mupen64plus-video-glide64mk2/build/intermediates/ndkBuild/library_jni/release/jni",
+                "../mupen64plus-video-gliden64/build/intermediates/library_jni/release/jni",
+                "../mupen64plus-video-parallel/build/intermediates/library_jni/release/jni",
+                "../mupen64plus-video-gln64/build/intermediates/library_jni/release/jni",
+                "../mupen64plus-video-rice/build/intermediates/library_jni/release/jni"
+        into "build/tmp/libs"
+    }
+
+    afterEvaluate {
+        bundleFreeRelease.finalizedBy createLibsFolder
+        createLibsFolder.finalizedBy copyLibsTask
+        copyLibsTask.finalizedBy generateCrashlyticsSymbolFileFreeRelease
+        generateCrashlyticsSymbolFileFreeRelease.finalizedBy uploadCrashlyticsSymbolFileFreeRelease
     }
 
     flavorDimensions += "version"
@@ -99,6 +142,7 @@ androidComponents {
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation 'androidx.preference:preference:1.2.1'
+    implementation platform('com.google.firebase:firebase-bom:29.3.1')
     implementation 'androidx.tvprovider:tvprovider:1.1.0'
     implementation 'androidx.documentfile:documentfile:1.1.0'
     implementation 'com.google.android.material:material:1.14.0'
@@ -146,7 +190,7 @@ dependencies {
     implementation 'net.java.dev.jna:jna:5.19.1@aar'
     testImplementation 'junit:junit:4.13.2'
 
-    implementation 'com.google.android.gms:play-services-auth:17.0.0'
+    implementation 'com.google.android.gms:play-services-auth:19.2.0'
     implementation 'com.google.android.gms:play-services-drive:17.0.0'
     implementation 'com.google.http-client:google-http-client-gson:1.26.0'
     implementation('com.google.api-client:google-api-client-android:1.26.0') {
@@ -155,6 +199,9 @@ dependencies {
     implementation('com.google.apis:google-api-services-drive:v3-rev136-1.25.0') {
         exclude group: 'org.apache.httpcomponents'
     }
+    implementation 'com.google.android.play:core:1.10.0'
+    implementation 'com.google.firebase:firebase-crashlytics-ndk'
+    implementation 'com.google.firebase:firebase-analytics'
 
     implementation project(':ae-bridge')
     implementation project(':miniupnp-bridge')
