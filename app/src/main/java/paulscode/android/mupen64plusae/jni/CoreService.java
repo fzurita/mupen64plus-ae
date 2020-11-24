@@ -1132,9 +1132,9 @@ public class CoreService extends Service implements CoreInterface.OnFpsChangedLi
                     mCoreInterface.emuShutdown();
                 }
 
-                if (loadingSuccess) {
+                if (loadingSuccess && mGlobalPrefs.backupToGoogleDrive) {
                     // Sync to Google Drive
-                    SyncToGoogleDriveService.syncToGoogleDrive(getApplicationContext(), mGamePrefs.getGameDataDirName(), mRomGoodName, mRomHeaderName);
+                    SyncToGoogleDriveService.syncToGoogleDrive(getApplicationContext(), mGamePrefs.getGameDataDirName(), mRomGoodName, mRomHeaderName, false);
                 }
 
                 mCoreStarted = false;
