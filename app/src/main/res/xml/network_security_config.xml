@@ -3,6 +3,7 @@
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="true">paulscode.com</domain>
         <domain includeSubdomains="true">zurita.me</domain>
+        <base-config cleartextTrafficPermitted="true" />
     </domain-config>
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">127.0.0.1</domain>

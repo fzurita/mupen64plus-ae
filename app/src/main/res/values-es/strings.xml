@@ -833,7 +833,7 @@
     <string name="confirmClearData_message">¿Seguro que quieres borrar el paquete de texturas de alta resolución seleccionado?</string>
     <string name="confirmRemoveFromLibrary_message">¿Seguro que desea eliminar ese juego de la librería?</string>
     <string name="confirmTryPro">Pruebe M64Plus FZ Pro</string>
-    <string name="confirmPleaseTryPro">Si le gusta usar M64Plus FZ, considere apoyar al desarrollador con comprando la versión Pro. ¡La versión Pro agrega soporte para servidor de netplay y soporte para Google Drive!</string>
+    <string name="confirmPleaseTryPro">Si le gusta usar M64Plus FZ, considere apoyar al desarrollador con comprando la versión Pro. ¡La versión Pro agrega soporte para servidor de netplay, Google Drive, y ningún aviso!</string>
     <string name="confirmRemindMeLater">Recuérdame más tarde</string>
     <string name="confirmNoThanks">No, gracias</string>
 
@@ -948,6 +948,8 @@
     <!-- Google Drive Sync -->
     <string name="exportGoogleDriveService_exportNotificationTitle">Guardando datos en Google Drive</string>
     <string name="importGoogleDriveService_importNotificationTitle">Descargando datos de Google Drive</string>
+
+    <string name="continue_title">Continuar%1$s</string>
 
     <!-- ROM Scanning -->
     <string name="scanning_title">Escaneando…</string>
