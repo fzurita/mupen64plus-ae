@@ -26,6 +26,7 @@
 -dontwarn javax.swing.*
 -dontwarn java.awt.datatransfer.DataFlavor
 -dontwarn java.awt.datatransfer.Transferable
+-dontwarn java.awt.datatransfer.UnsupportedFlavorException
 -dontwarn java.awt.geom.AffineTransform
 -dontwarn java.awt.geom.Area
 -dontwarn java.awt.geom.PathIterator
@@ -102,3 +103,8 @@
 -keepclassmembers class com.google.android.gms.ads.admanager.AdManagerAdRequest$Builder {
    public *;
 }
+
+# Optional / compile-time references inside Playwire mediation adapters
+-dontwarn com.android.billingclient.api.**
+-dontwarn com.bytedance.sdk.openadsdk.core.**
+-dontwarn com.facebook.infer.annotation.Nullsafe

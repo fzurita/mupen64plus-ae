@@ -42,6 +42,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.intergi.playwiresdk.ads.PWAdError;
 import com.intergi.playwiresdk.ads.view.PWViewAd;
 import com.intergi.playwiresdk.ads.view.banner.PWBannerView;
 
@@ -373,8 +374,8 @@ public class GalleryItem
                     }
 
                     @Override
-                    public void onViewAdFailedToLoad(@NonNull PWViewAd pwViewAd) {
-                        Log.e("GalleryItem", "onViewAdFailedToLoad");
+                    public void onViewAdFailedToLoad(@NonNull PWViewAd pwViewAd, @NonNull PWAdError error) {
+                        Log.e("GalleryItem", "onViewAdFailedToLoad: " + error);
                     }
 
                     @Override

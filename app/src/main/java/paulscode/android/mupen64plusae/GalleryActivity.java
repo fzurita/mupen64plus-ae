@@ -75,7 +75,7 @@ import com.google.android.material.floatingactionbutton.FloatingActionButton;
 import com.google.android.play.core.review.ReviewInfo;
 import com.google.android.play.core.review.ReviewManager;
 import com.google.android.play.core.review.ReviewManagerFactory;
-import com.google.android.play.core.tasks.Task;
+import com.google.android.gms.tasks.Task;
 import com.intergi.playwiresdk.PlaywireSDK;
 import com.intergi.playwiresdk.ads.view.banner.PWBannerView;
 
@@ -512,7 +512,7 @@ public class GalleryActivity extends AppCompatActivity implements GameSidebarAct
         // Add the toolbar to the activity (which supports the fancy menu/arrow animation)
         final Toolbar toolbar = findViewById( R.id.toolbar );
 
-        if (mAppData.isPro || mAppData.isAmazon) {
+        if (mAppData.isPro) {
             toolbar.setTitle( R.string.app_name_pro );
         } else {
             toolbar.setTitle( R.string.app_name );
@@ -712,7 +712,7 @@ public class GalleryActivity extends AppCompatActivity implements GameSidebarAct
         });
 
         // If no game was launched on creation
-        if ((getIntent() == null || getIntent().getExtras() == null) && !mAppData.isAmazon) {
+        if (getIntent() == null || getIntent().getExtras() == null) {
             if(mAppData.getNumberOfSuccesfulLaunchesToTryPro() > 5 && mAppData.getTimeSinceFirstStartToTryPro() > 10 && !mAppData.shouldNag() && !mAppData.isPro) {
                 if (fm.findFragmentByTag(STATE_TRY_PRO_DIALOG) == null) {
                     final TryProDialog tryProDialog = TryProDialog.newInstance();
@@ -742,7 +742,7 @@ public class GalleryActivity extends AppCompatActivity implements GameSidebarAct
             }
         }
 
-        mShowAds = !mAppData.isPro && !mAppData.isAmazon && !mAppData.isAndroidTv;
+        mShowAds = !mAppData.isPro && !mAppData.isAndroidTv;
 
         if (mShowAds) {
             // Create the observer which updates the UI.
@@ -766,10 +766,14 @@ public class GalleryActivity extends AppCompatActivity implements GameSidebarAct
                 // Post the timeout Runnable with a delay of 3 seconds
                 handler.postDelayed(timeoutRunnable, 3000);
 
-                PlaywireSDK.INSTANCE.initialize(PUBLISHER_ID, APP_ID, this, () -> {
-                    Log.e("GalleryActivity", "PlaywireSDK callback");
+                PlaywireSDK.INSTANCE.start(PUBLISHER_ID, APP_ID, this, (success, error) -> {
+                    handler.removeCallbacks(timeoutRunnable);
+                    if (!success && error != null) {
+                        Log.e("GalleryActivity", "PlaywireSDK start error: " + error);
+                    } else {
+                        Log.e("GalleryActivity", "PlaywireSDK callback");
+                    }
                     mViewModelData.getReadyToShowAds().setValue(true);
-                    return null;
                 });
             }
 
@@ -1197,7 +1201,7 @@ public class GalleryActivity extends AppCompatActivity implements GameSidebarAct
                     item.goodName, item.displayName, true,
                     true, false);
         } else if (menuItem.getItemId() == R.id.menuItem_startNetplayServer) {
-            if (mAppData.isPro || mAppData.isAmazon) {
+            if (mAppData.isPro) {
                 launchGameActivity(item.romUri,
                         item.zipUri,
                         item.md5, item.crc,

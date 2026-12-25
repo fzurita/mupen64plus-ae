@@ -28,6 +28,7 @@ import android.net.Uri;
 import android.os.Bundle;
 
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.IntentSenderRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.documentfile.provider.DocumentFile;
 import androidx.fragment.app.FragmentManager;
@@ -37,11 +38,9 @@ import androidx.preference.PreferenceManager;
 import android.text.TextUtils;
 import android.util.Log;
 
-import com.google.android.gms.auth.api.signin.GoogleSignIn;
-import com.google.android.gms.auth.api.signin.GoogleSignInClient;
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
-import com.google.android.gms.common.Scopes;
-import com.google.android.gms.common.api.Scope;
+import com.google.android.gms.auth.api.identity.AuthorizationResult;
+import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.common.api.ApiException;
 
 import paulscode.android.mupen64plusae.R;
 
@@ -50,6 +49,7 @@ import paulscode.android.mupen64plusae.DownloadFromGoogleDriveFragment;
 import paulscode.android.mupen64plusae.compat.AppCompatPreferenceActivity;
 import paulscode.android.mupen64plusae.preference.PrefUtil;
 import paulscode.android.mupen64plusae.util.FileUtil;
+import paulscode.android.mupen64plusae.util.GoogleDriveAuthHelper;
 import paulscode.android.mupen64plusae.util.LegacyFilePicker;
 import paulscode.android.mupen64plusae.util.LocaleContextWrapper;
 import paulscode.android.mupen64plusae.util.Notifier;
@@ -57,8 +57,6 @@ import paulscode.android.mupen64plusae.util.Notifier;
 public class DataPrefsActivity extends AppCompatPreferenceActivity implements OnPreferenceClickListener,
     SharedPreferences.OnSharedPreferenceChangeListener
 {
-    public static final int GOOGLE_SIGNIN_REQUEST_CODE = 5;
-
     // App data and user preferences
     private AppData mAppData = null;
     private GlobalPrefs mGlobalPrefs = null;
@@ -107,6 +105,23 @@ public class DataPrefsActivity extends AppCompatPreferenceActivity implements On
                         String summary = file == null ? "" : file.getName();
                         currentPreference.setSummary(summary);
                         mGlobalPrefs.putString(GlobalPrefs.PATH_JAPAN_IPL_ROM, fileUri.toString());
+                    }
+                }
+            });
+
+    ActivityResultLauncher<IntentSenderRequest> mLaunchGoogleDriveAuth = registerForActivityResult(
+            new ActivityResultContracts.StartIntentSenderForResult(),
+            result -> {
+                if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+                    try {
+                        AuthorizationResult authResult = Identity.getAuthorizationClient(this)
+                                .getAuthorizationResultFromIntent(result.getData());
+                        if (!TextUtils.isEmpty(authResult.getAccessToken())) {
+                            GoogleDriveAuthHelper.onSignedIn(this, authResult.getAccessToken());
+                            Log.i("DataPrefs", "Google Drive sign in success");
+                        }
+                    } catch (ApiException e) {
+                        Log.e("DataPrefs", "Google Drive authorization failed", e);
                     }
                 }
             });
@@ -305,21 +320,26 @@ public class DataPrefsActivity extends AppCompatPreferenceActivity implements On
 
     private void signInToGoogleDrive()
     {
-        Scope driveFileScope = new Scope(Scopes.DRIVE_FILE);
-        Scope emailScope = new Scope(Scopes.EMAIL);
-
-        if (!GoogleSignIn.hasPermissions(
-                GoogleSignIn.getLastSignedInAccount(this),
-                driveFileScope, emailScope)) {
-            GoogleSignIn.requestPermissions(
-                    this,
-                    GOOGLE_SIGNIN_REQUEST_CODE,
-                    GoogleSignIn.getLastSignedInAccount(this),
-                    driveFileScope, emailScope);
-        } else {
-            Notifier.showToast( this, R.string.alreadyHaveGoogleDrivePermissions );
-            Log.e("DataPrefs", "Already have permission");
-        }
+        boolean wasSignedOut = GoogleDriveAuthHelper.isSignedOut(this);
+        Identity.getAuthorizationClient(this)
+                .authorize(GoogleDriveAuthHelper.buildAuthorizationRequest(this, wasSignedOut))
+                .addOnSuccessListener(this, authorizationResult -> {
+                    if (authorizationResult.hasResolution() && authorizationResult.getPendingIntent() != null) {
+                        IntentSenderRequest request = new IntentSenderRequest.Builder(
+                                authorizationResult.getPendingIntent().getIntentSender()).build();
+                        mLaunchGoogleDriveAuth.launch(request);
+                    } else if (!TextUtils.isEmpty(authorizationResult.getAccessToken())) {
+                        GoogleDriveAuthHelper.onSignedIn(this, authorizationResult.getAccessToken());
+                        if (!wasSignedOut) {
+                            Notifier.showToast(this, R.string.alreadyHaveGoogleDrivePermissions);
+                            Log.i("DataPrefs", "Already have Google Drive permission");
+                        } else {
+                            Log.i("DataPrefs", "Google Drive sign in success");
+                        }
+                    }
+                })
+                .addOnFailureListener(this, e ->
+                        Log.e("DataPrefs", "Failed to authorize Google Drive", e));
     }
 
     private void downloadFromGoogleDrive()
@@ -329,23 +349,10 @@ public class DataPrefsActivity extends AppCompatPreferenceActivity implements On
 
     private void signOutOffGoogleDrive()
     {
-        GoogleSignInOptions.Builder signInOptionsBuiler = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN);
-        GoogleSignInClient client = GoogleSignIn.getClient(this, signInOptionsBuiler.build());
-
-        client.signOut()
-                .addOnCompleteListener(this, task -> Notifier.showToast( DataPrefsActivity.this, R.string.signedOutOfGoogleDrive ));
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        Log.e("DataPrefs", "onActivityResult, request_code=" + requestCode + "result=" + resultCode);
-
-        if (resultCode == RESULT_OK) {
-
-            if (requestCode == GOOGLE_SIGNIN_REQUEST_CODE) {
-                Log.e("DataPrefs", "Sign in success");
+        GoogleDriveAuthHelper.signOut(this, () -> {
+            if (!isFinishing() && !isDestroyed()) {
+                Notifier.showToast(DataPrefsActivity.this, R.string.signedOutOfGoogleDrive);
             }
-        }
+        });
     }
 }

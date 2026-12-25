@@ -8,17 +8,13 @@ buildscript {
     dependencies {
         classpath 'com.android.tools.build:gradle:9.5.3'
 
-        classpath 'com.google.gms:google-services:4.4.1'
-        classpath 'com.google.firebase:firebase-crashlytics-gradle:2.9.9'
-        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.21"
+        classpath 'com.google.gms:google-services:4.6.0'
+        classpath 'com.google.firebase:firebase-crashlytics-gradle:3.0.8'
 
         // NOTE: Do not place your application dependencies here; they belong
         // in the individual module build.gradle files
     }
 }
-
-Properties properties = new Properties()
-properties.load(project.rootProject.file('local.properties').newDataInputStream())
 
 allprojects {
     repositories {
@@ -26,25 +22,33 @@ allprojects {
         google()
 
         maven {
-            name = "GitHubPackages"
-            url = 'https://maven.pkg.github.com/intergi/playwire-android-binaries'
-            credentials {
-                username = properties.getProperty("gpr.user") ?: System.getenv("USERNAME")
-                password = properties.getProperty("gpr.key") ?: System.getenv("TOKED")
-            }
+            // ironSource
+            url = uri("https://android-sdk.is.com/")
         }
         maven {
-            // ironsource
-            url 'https://android-sdk.is.com/'
+            // Pangle
+            url = uri("https://artifact.bytedance.com/repository/pangle/")
         }
         maven {
-            //pangle
-            url 'https://artifact.bytedance.com/repository/pangle/'
-        }
-        maven {
+            // Chartboost
             url = uri("https://cboost.jfrog.io/artifactory/chartboost-ads/")
         }
-
+        maven {
+            // Smaato
+            url = uri("https://s3.amazonaws.com/smaato-sdk-releases/")
+        }
+        maven {
+            // Ogury
+            url = uri("https://maven.ogury.co")
+        }
+        maven {
+            // Verve
+            url = uri("https://verve.jfrog.io/artifactory/verve-gradle-release")
+        }
+        maven {
+            // PubMatic OpenWrap
+            url = uri("https://repo.pubmatic.com/artifactory/public-repos")
+        }
     }
     tasks.withType(JavaCompile).configureEach {
         options.compilerArgs << "-Xlint:deprecation"

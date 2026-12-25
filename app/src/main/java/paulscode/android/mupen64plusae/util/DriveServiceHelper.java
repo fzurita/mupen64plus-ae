@@ -29,15 +29,12 @@ import android.util.Pair;
 
 import androidx.documentfile.provider.DocumentFile;
 
-import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
-import com.google.android.gms.drive.DriveFolder;
-import com.google.api.client.http.javanet.NetHttpTransport;
-import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential;
 import com.google.api.client.http.AbstractInputStreamContent;
 import com.google.api.client.http.ByteArrayContent;
+import com.google.api.client.http.HttpRequestInitializer;
+import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.services.drive.Drive;
-import com.google.api.services.drive.DriveScopes;
 import com.google.api.services.drive.model.File;
 import com.google.api.services.drive.model.FileList;
 
@@ -68,7 +65,7 @@ public class DriveServiceHelper {
     public static String TYPE_GOOGLE_DOCS = "application/vnd.google-apps.document";
     public static String TYPE_GOOGLE_DRAWING = "application/vnd.google-apps.drawing";
     public static String TYPE_GOOGLE_DRIVE_FILE = "application/vnd.google-apps.file";
-    public static String TYPE_GOOGLE_DRIVE_FOLDER = DriveFolder.MIME_TYPE;
+    public static String TYPE_GOOGLE_DRIVE_FOLDER = "application/vnd.google-apps.folder";
     public static String TYPE_GOOGLE_FORMS = "application/vnd.google-apps.form";
     public static String TYPE_GOOGLE_FUSION_TABLES = "application/vnd.google-apps.fusiontable";
     public static String TYPE_GOOGLE_MY_MAPS = "application/vnd.google-apps.map";
@@ -109,17 +106,15 @@ public class DriveServiceHelper {
         mDriveService = driveService;
     }
 
-    public static Drive getGoogleDriveService(Context context, GoogleSignInAccount account, String appName)
+    public static Drive getGoogleDriveService(String accessToken, String appName)
     {
-        GoogleAccountCredential credential =
-                GoogleAccountCredential.usingOAuth2(
-                        context, Collections.singleton(DriveScopes.DRIVE_FILE));
-        credential.setSelectedAccount(account.getAccount());
+        HttpRequestInitializer requestInitializer = request ->
+                request.getHeaders().setAuthorization("Bearer " + accessToken);
 
         return new com.google.api.services.drive.Drive.Builder(
                 new NetHttpTransport(),
-                new GsonFactory(),
-                credential)
+                GsonFactory.getDefaultInstance(),
+                requestInitializer)
                 .setApplicationName(appName)
                 .build();
     }
@@ -242,7 +237,7 @@ public class DriveServiceHelper {
         }
         File metadata = new File()
                 .setParents(root)
-                .setMimeType(DriveFolder.MIME_TYPE)
+                .setMimeType(TYPE_GOOGLE_DRIVE_FOLDER)
                 .setName(folderName);
 
         File googleFile = mDriveService.files().create(metadata).execute();
@@ -304,7 +299,7 @@ public class DriveServiceHelper {
             }
             File metadata = new File()
                     .setParents(root)
-                    .setMimeType(DriveFolder.MIME_TYPE)
+                    .setMimeType(TYPE_GOOGLE_DRIVE_FOLDER)
                     .setName(folderName);
 
             File googleFile = mDriveService.files().create(metadata).execute();
@@ -490,7 +485,7 @@ public class DriveServiceHelper {
         List<GoogleDriveFileHolder> googleDriveFileHolderList = new ArrayList<>();
         // Retrive the metadata as a File object.
         FileList result = mDriveService.files().list()
-                .setQ("mimeType = '" + DriveFolder.MIME_TYPE + "' and name = '" + folderName + "' ")
+                .setQ("mimeType = '" + TYPE_GOOGLE_DRIVE_FOLDER + "' and name = '" + folderName + "' ")
                 .setSpaces("drive")
                 .execute();
 

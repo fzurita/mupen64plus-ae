@@ -85,7 +85,6 @@ import com.google.firebase.FirebaseApp;
 import com.google.firebase.analytics.FirebaseAnalytics;
 import com.google.firebase.crashlytics.FirebaseCrashlytics;
 import com.intergi.playwiresdk.PlaywireSDK;
-import com.ironsource.mediationsdk.IronSource;
 
 import paulscode.android.mupen64plusae.R;
 
@@ -689,7 +688,7 @@ public class GameActivity extends AppCompatActivity implements PromptConfirmList
         float ratio = (float)Math.max(metrics.heightPixels, metrics.widthPixels) /
                 (float)Math.min(metrics.heightPixels, metrics.widthPixels);
 
-        mShowAds = !mAppData.isPro && !mAppData.isAmazon && !mAppData.isAndroidTv && ratio > 1.5;
+        mShowAds = !mAppData.isPro && !mAppData.isAndroidTv && ratio > 1.5;
         if (mShowAds) {
 
             // Create the observer which updates the UI.
@@ -722,9 +721,12 @@ public class GameActivity extends AppCompatActivity implements PromptConfirmList
                 // Post the timeout Runnable with a delay of 3 seconds
                 handler.postDelayed(timeoutRunnable, 3000);
 
-                PlaywireSDK.INSTANCE.initialize(PUBLISHER_ID, APP_ID, this, () -> {
+                PlaywireSDK.INSTANCE.start(PUBLISHER_ID, APP_ID, this, (success, error) -> {
+                    handler.removeCallbacks(timeoutRunnable);
+                    if (!success && error != null) {
+                        Log.e(TAG, "PlaywireSDK start error: " + error);
+                    }
                     mViewModelData.getReadyToShowAds().setValue(true);
-                    return null;
                 });
             }
         }
@@ -889,10 +891,6 @@ public class GameActivity extends AppCompatActivity implements PromptConfirmList
             mDrawerLayout.requestFocus();
             ReloadAllMenus();
         }
-
-        if (mShowAds) {
-            IronSource.onResume(this);
-        }
     }
 
     @Override
@@ -915,10 +913,6 @@ public class GameActivity extends AppCompatActivity implements PromptConfirmList
         Bundle bundle = new Bundle();
         bundle.putString("Lifecycle", "onPause");
         mFirebaseAnalytics.logEvent(FirebaseAnalytics.Event.SCREEN_VIEW, bundle);
-
-        if (mShowAds) {
-            IronSource.onPause(this);
-        }
     }
 
     @Override

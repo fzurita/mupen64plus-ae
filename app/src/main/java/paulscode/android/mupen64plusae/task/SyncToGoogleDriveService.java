@@ -50,11 +50,6 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.documentfile.provider.DocumentFile;
 
-import com.google.android.gms.auth.api.signin.GoogleSignIn;
-import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
-import com.google.android.gms.common.Scopes;
-import com.google.android.gms.common.api.Scope;
-
 import paulscode.android.mupen64plusae.R;
 
 import java.io.File;
@@ -66,6 +61,7 @@ import paulscode.android.mupen64plusae.persistent.AppData;
 import paulscode.android.mupen64plusae.persistent.GlobalPrefs;
 import paulscode.android.mupen64plusae.util.DriveServiceHelper;
 import paulscode.android.mupen64plusae.util.FileUtil;
+import paulscode.android.mupen64plusae.util.GoogleDriveAuthHelper;
 import paulscode.android.mupen64plusae.util.GoogleDriveFileHolder;
 
 @SuppressWarnings("FieldCanBeLocal")
@@ -194,15 +190,12 @@ public class SyncToGoogleDriveService extends JobService {
 
         @Override
         public void handleMessage(@NonNull Message msg) {
-            Scope driveFileScope = new Scope(Scopes.DRIVE_FILE);
-            Scope emailScope = new Scope(Scopes.EMAIL);
+            String accessToken = GoogleDriveAuthHelper.getAccessTokenBlocking(getApplicationContext());
 
-            GoogleSignInAccount account = GoogleSignIn.getLastSignedInAccount(getApplicationContext());
-
-            if (GoogleSignIn.hasPermissions(account, driveFileScope, emailScope)) {
+            if (accessToken != null) {
 
                 DriveServiceHelper driveServiceHelper = new DriveServiceHelper(
-                        DriveServiceHelper.getGoogleDriveService(getApplicationContext(), account, getString(R.string.app_name_pro)));
+                        DriveServiceHelper.getGoogleDriveService(accessToken, getString(R.string.app_name_pro)));
 
                 Bundle data = msg.getData();
                 String sourceGameDataDirName = data.getString(ActivityHelper.Keys.FILE_PATH);

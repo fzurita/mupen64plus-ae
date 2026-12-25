@@ -41,9 +41,7 @@ import androidx.preference.PreferenceScreen;
 import android.text.TextUtils;
 import android.util.Log;
 
-import com.google.android.gms.auth.api.signin.GoogleSignIn;
-import com.google.android.gms.common.Scopes;
-import com.google.android.gms.common.api.Scope;
+import paulscode.android.mupen64plusae.util.GoogleDriveAuthHelper;
 
 import paulscode.android.mupen64plusae.R;
 
@@ -486,27 +484,27 @@ public class GamePrefsActivity extends AppCompatPreferenceActivity implements On
                 mDeleteFilesFragment.deleteFiles(foldersToDelete, filters);
             }
         } else if (id == DOWNLOAD_CONFIRM_DIALOG_ID) {
-            Scope driveFileScope = new Scope(Scopes.DRIVE_FILE);
-            Scope emailScope = new Scope(Scopes.EMAIL);
-
-            if (GoogleSignIn.hasPermissions(
-                    GoogleSignIn.getLastSignedInAccount(this),
-                    driveFileScope, emailScope)) {
-                mDownloadFromGoogleDriveFragment.downloadFromGoogleDrive(mRomMd5, mRomCrc, mRomHeaderName, mRomGoodName, CountryCode.getCountryCode(mRomCountryCode));
-            } else {
-                Notifier.showToast( this, R.string.notSignedIn );
-            }
+            GoogleDriveAuthHelper.checkAuthorized(this, authorized -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (authorized) {
+                    mDownloadFromGoogleDriveFragment.downloadFromGoogleDrive(mRomMd5, mRomCrc, mRomHeaderName, mRomGoodName, CountryCode.getCountryCode(mRomCountryCode));
+                } else {
+                    Notifier.showToast(this, R.string.notSignedIn);
+                }
+            });
         } else if (id == UPLOAD_CONFIRM_DIALOG_ID) {
-            Scope driveFileScope = new Scope(Scopes.DRIVE_FILE);
-            Scope emailScope = new Scope(Scopes.EMAIL);
-
-            if (GoogleSignIn.hasPermissions(
-                    GoogleSignIn.getLastSignedInAccount(this),
-                    driveFileScope, emailScope)) {
-                SyncToGoogleDriveService.syncToGoogleDrive(getApplicationContext(), mGamePrefs.getGameDataDirName(), mRomGoodName, mRomHeaderName, true);
-            } else {
-                Notifier.showToast( this, R.string.notSignedIn );
-            }
+            GoogleDriveAuthHelper.checkAuthorized(this, authorized -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (authorized) {
+                    SyncToGoogleDriveService.syncToGoogleDrive(getApplicationContext(), mGamePrefs.getGameDataDirName(), mRomGoodName, mRomHeaderName, true);
+                } else {
+                    Notifier.showToast(this, R.string.notSignedIn);
+                }
+            });
         }
     }
 

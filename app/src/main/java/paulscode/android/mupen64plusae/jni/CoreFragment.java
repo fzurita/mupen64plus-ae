@@ -44,6 +44,7 @@ import androidx.fragment.app.FragmentManager;
 import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
 
+import com.intergi.playwiresdk.ads.PWAdError;
 import com.intergi.playwiresdk.ads.view.PWViewAd;
 import com.intergi.playwiresdk.ads.view.banner.PWBannerView;
 
@@ -612,7 +613,7 @@ public class CoreFragment extends Fragment implements CoreServiceListener, CoreS
                 }
 
                 @Override
-                public void onViewAdFailedToLoad(@NonNull PWViewAd pwViewAd) {
+                public void onViewAdFailedToLoad(@NonNull PWViewAd pwViewAd, @NonNull PWAdError error) {
 
                 }
 
