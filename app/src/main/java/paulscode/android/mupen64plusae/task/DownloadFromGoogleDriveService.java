@@ -43,11 +43,6 @@ import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
 import androidx.documentfile.provider.DocumentFile;
 
-import com.google.android.gms.auth.api.signin.GoogleSignIn;
-import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
-import com.google.android.gms.common.Scopes;
-import com.google.android.gms.common.api.Scope;
-
 import paulscode.android.mupen64plusae.R;
 
 import java.io.File;
@@ -65,6 +60,7 @@ import paulscode.android.mupen64plusae.persistent.GlobalPrefs;
 import paulscode.android.mupen64plusae.util.CountryCode;
 import paulscode.android.mupen64plusae.util.DriveServiceHelper;
 import paulscode.android.mupen64plusae.util.FileUtil;
+import paulscode.android.mupen64plusae.util.GoogleDriveAuthHelper;
 import paulscode.android.mupen64plusae.util.GoogleDriveFileHolder;
 
 @SuppressWarnings("FieldCanBeLocal")
@@ -177,10 +173,8 @@ public class DownloadFromGoogleDriveService extends Service
             }
 
             mServiceInProgress = true;
-            Scope driveFileScope = new Scope(Scopes.DRIVE_FILE);
-            Scope emailScope = new Scope(Scopes.EMAIL);
 
-            GoogleSignInAccount account = GoogleSignIn.getLastSignedInAccount(getApplicationContext());
+            String accessToken = GoogleDriveAuthHelper.getAccessTokenBlocking(getApplicationContext());
 
             boolean singleGame = mRomMd5 != null && mRomCrc != null && mRomHeaderName != null &&
                     mRomGoodName != null;
@@ -224,9 +218,9 @@ public class DownloadFromGoogleDriveService extends Service
                 downloadItems.add(downloadItem);
             }
 
-            if (GoogleSignIn.hasPermissions(account, driveFileScope, emailScope) && (singleGame || allData)) {
+            if (accessToken != null && (singleGame || allData)) {
                 DriveServiceHelper driveServiceHelper = new DriveServiceHelper(
-                    DriveServiceHelper.getGoogleDriveService(getApplicationContext(), account, getString(R.string.app_name_pro)));
+                    DriveServiceHelper.getGoogleDriveService(accessToken, getString(R.string.app_name_pro)));
 
                 // Copy game data to external storage
                 DocumentFile destData;

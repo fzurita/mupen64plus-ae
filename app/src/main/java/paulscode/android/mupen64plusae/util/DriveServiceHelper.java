@@ -29,14 +29,12 @@ import android.util.Pair;
 
 import androidx.documentfile.provider.DocumentFile;
 
-import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
-import com.google.api.client.http.javanet.NetHttpTransport;
-import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential;
 import com.google.api.client.http.AbstractInputStreamContent;
 import com.google.api.client.http.ByteArrayContent;
+import com.google.api.client.http.HttpRequestInitializer;
+import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.services.drive.Drive;
-import com.google.api.services.drive.DriveScopes;
 import com.google.api.services.drive.model.File;
 import com.google.api.services.drive.model.FileList;
 
@@ -108,17 +106,15 @@ public class DriveServiceHelper {
         mDriveService = driveService;
     }
 
-    public static Drive getGoogleDriveService(Context context, GoogleSignInAccount account, String appName)
+    public static Drive getGoogleDriveService(String accessToken, String appName)
     {
-        GoogleAccountCredential credential =
-                GoogleAccountCredential.usingOAuth2(
-                        context, Collections.singleton(DriveScopes.DRIVE_FILE));
-        credential.setSelectedAccount(account.getAccount());
+        HttpRequestInitializer requestInitializer = request ->
+                request.getHeaders().setAuthorization("Bearer " + accessToken);
 
         return new com.google.api.services.drive.Drive.Builder(
                 new NetHttpTransport(),
-                new GsonFactory(),
-                credential)
+                GsonFactory.getDefaultInstance(),
+                requestInitializer)
                 .setApplicationName(appName)
                 .build();
     }
