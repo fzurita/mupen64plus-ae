@@ -20,6 +20,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.ServiceConnection;
+import android.os.Build;
 import android.os.IBinder;
 import android.os.RemoteException;
 import android.os.Bundle;
@@ -27,7 +28,7 @@ import android.util.Base64;
 import android.util.Log;
 import com.android.vending.licensing.ILicenseV2ResultListener;
 import com.android.vending.licensing.ILicensingService;
-import com.google.api.client.json.jackson2.JacksonFactory;
+import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.client.json.webtoken.JsonWebSignature;
 import java.security.KeyFactory;
 import java.security.NoSuchAlgorithmException;
@@ -137,8 +138,7 @@ public class LicensingServiceHelper {
                             callback.applicationError(
                                     "Unsupported response code (LICENSED_WITH_NONCE)");
                         } else if (responseCode == 2) {
-                            PendingIntent paywallIntent =
-                                    responseBundle.getParcelable("PAYWALL_INTENT");
+                            PendingIntent paywallIntent = getPaywallIntent(responseBundle);
                             callback.dontAllow(paywallIntent);
                         } else if (responseCode == 3) {
                             callback.applicationError(
@@ -181,9 +181,17 @@ public class LicensingServiceHelper {
      * @param jwtString LICENSE_DATA field from the response {@link Bundle}
      * @return JSON payload from the JWT
      */
+    @SuppressWarnings("deprecation")
+    private static PendingIntent getPaywallIntent(Bundle responseBundle) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return responseBundle.getParcelable("PAYWALL_INTENT", PendingIntent.class);
+        }
+        return responseBundle.getParcelable("PAYWALL_INTENT");
+    }
+
     private static String parseAndVerify(String publicKeyString, String jwtString) throws Exception {
         JsonWebSignature jws =
-                JsonWebSignature.parser(JacksonFactory.getDefaultInstance()).parse(jwtString);
+                JsonWebSignature.parser(GsonFactory.getDefaultInstance()).parse(jwtString);
         PublicKey publicKey = generatePublicKey(publicKeyString);
         boolean verified = jws.verifySignature(publicKey);
         if (!verified) {
