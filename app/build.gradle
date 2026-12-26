@@ -21,9 +21,30 @@ android {
                                 appIcon:"@mipmap/ic_launcher",
                                 appIconRound:"@mipmap/ic_launcher_round"]
     }
+    signingConfigs {
+        def keystorePropsFile = rootProject.file("keystore.properties")
+        def keystoreProps = new Properties()
+        if (keystorePropsFile.exists()) {
+            keystorePropsFile.withInputStream { keystoreProps.load(it) }
+        }
+        def releaseStoreFile = keystoreProps.getProperty("storeFile") ?: System.getenv("RELEASE_STORE_FILE")
+        def releaseStorePassword = keystoreProps.getProperty("storePassword") ?: System.getenv("RELEASE_STORE_PASSWORD")
+        def releaseKeyAlias = keystoreProps.getProperty("keyAlias") ?: System.getenv("RELEASE_KEY_ALIAS")
+        def releaseKeyPassword = keystoreProps.getProperty("keyPassword") ?: System.getenv("RELEASE_KEY_PASSWORD")
+
+        if (releaseStoreFile && releaseStorePassword && releaseKeyAlias && releaseKeyPassword) {
+            release {
+                storeFile = file(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.debug
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.debug
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             ndk {
@@ -31,7 +52,6 @@ android {
             }
             firebaseCrashlytics {
                 nativeSymbolUploadEnabled = true
-                unstrippedNativeLibsDir = "build/tmp/libs"
             }
         }
         debug {
@@ -44,7 +64,6 @@ android {
             }
             firebaseCrashlytics {
                 nativeSymbolUploadEnabled = true
-                unstrippedNativeLibsDir = "build/tmp/libs"
             }
         }
     }
@@ -106,36 +125,9 @@ androidComponents {
     }
 }
 
-def copyLibsTaskProvider = tasks.register('copyLibsTask', Copy) {
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    from "../ndkLibs/build/intermediates/library_jni/release/jni",
-            "../ae-bridge/build/intermediates/library_jni/release/jni",
-            "../miniupnp-bridge/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-audio-android/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-core/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-input-android/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-input-raphnet/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-rsp-cxd4/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-rsp-hle/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-rsp-parallel/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-video-angrylion-plus/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-video-glide64mk2/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-video-gliden64/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-video-parallel/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-video-gln64/build/intermediates/library_jni/release/jni",
-            "../mupen64plus-video-rice/build/intermediates/library_jni/release/jni"
-    into layout.buildDirectory.dir("tmp/libs")
-}
-
-tasks.matching { it.name == 'bundleFreeRelease' }.configureEach {
-    finalizedBy(copyLibsTaskProvider)
-}
-tasks.matching { it.name == 'generateCrashlyticsSymbolFileFreeRelease' }.configureEach { genTask ->
-    copyLibsTaskProvider.configure { finalizedBy(genTask) }
-}
-tasks.matching { it.name == 'uploadCrashlyticsSymbolFileFreeRelease' }.configureEach { uploadTask ->
-    tasks.matching { it.name == 'generateCrashlyticsSymbolFileFreeRelease' }.configureEach {
-        finalizedBy(uploadTask)
+['Free', 'Pro'].each { flavor ->
+    tasks.matching { it.name == "bundle${flavor}Release" }.configureEach {
+        finalizedBy("uploadCrashlyticsSymbolFile${flavor}Release")
     }
 }
 
