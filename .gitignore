@@ -35,6 +35,7 @@ build/
 *.launch
 *.pydevproject
 local.properties
+keystore.properties
 gradle.properties
 app/.directory
 app/release
