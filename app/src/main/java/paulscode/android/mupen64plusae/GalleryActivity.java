@@ -451,8 +451,10 @@ public class GalleryActivity extends AppCompatActivity implements GameSidebarAct
 
         super.onCreate( savedInstanceState );
 
-        mLicensingServiceHelper = new LicensingServiceHelper(this, PUBLIC_LICENSE_KEY);
-        mLicensingServiceHelper.checkLicense(new MyLicensingServiceCallback());
+        if (!BuildConfig.DEBUG) {
+            mLicensingServiceHelper = new LicensingServiceHelper(this, PUBLIC_LICENSE_KEY);
+            mLicensingServiceHelper.checkLicense(new MyLicensingServiceCallback());
+        }
 
         if( savedInstanceState != null )
         {
