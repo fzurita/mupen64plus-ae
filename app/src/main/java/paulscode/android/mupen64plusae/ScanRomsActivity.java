@@ -126,7 +126,7 @@ public class ScanRomsActivity extends AppCompatActivity {
         Button filePickerButton = findViewById(R.id.buttonFilePicker);
         filePickerButton.setOnClickListener(v -> startFilePicker());
         Button enterPathButton = findViewById(R.id.buttonEnterPath);
-        enterPathButton.setOnClickListener(v -> ensureManageStoragePermission(this::startManualPathEntry));
+        enterPathButton.setVisibility(android.view.View.GONE);
 
         AppData appData = new AppData(this);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && appData.useLegacyFileBrowser) {
