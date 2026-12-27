@@ -179,7 +179,17 @@ public final class GoogleDriveAuthHelper {
             AuthorizationResult result = Tasks.await(
                     Identity.getAuthorizationClient(appContext)
                             .authorize(buildAuthorizationRequest(appContext, false)));
-            if (result == null || result.hasResolution() || TextUtils.isEmpty(result.getAccessToken())) {
+            if (result == null) {
+                Log.w(TAG, "Google Drive authorization returned null result");
+                return null;
+            }
+            if (result.hasResolution()) {
+                Log.w(TAG, "Google Drive authorization requires user interaction (savedEmail="
+                        + (!TextUtils.isEmpty(getSavedAccountEmail(appContext))) + ")");
+                return null;
+            }
+            if (TextUtils.isEmpty(result.getAccessToken())) {
+                Log.w(TAG, "Google Drive authorization returned empty access token");
                 return null;
             }
 
@@ -198,6 +208,29 @@ public final class GoogleDriveAuthHelper {
             Log.w(TAG, "Failed to obtain Google Drive access token", e);
             return null;
         }
+    }
+
+    /**
+     * Clears a cached/expired OAuth access token and fetches a fresh one synchronously.
+     * Must NOT be called on the main thread.
+     */
+    @Nullable
+    public static String refreshAccessTokenBlocking(@NonNull Context context, @Nullable String expiredToken) {
+        Context appContext = context.getApplicationContext();
+        if (!TextUtils.isEmpty(expiredToken)) {
+            try {
+                ClearTokenRequest clearRequest = ClearTokenRequest.builder()
+                        .setToken(expiredToken)
+                        .build();
+                Tasks.await(Identity.getAuthorizationClient(appContext).clearToken(clearRequest));
+            } catch (ExecutionException | InterruptedException e) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                Log.w(TAG, "Could not clear expired Google Drive access token", e);
+            }
+        }
+        return getAccessTokenBlocking(appContext);
     }
 
     /**

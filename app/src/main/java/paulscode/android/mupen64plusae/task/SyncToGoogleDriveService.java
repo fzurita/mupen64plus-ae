@@ -42,6 +42,7 @@ import android.os.Looper;
 import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.Process;
+import android.text.TextUtils;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -50,11 +51,19 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.documentfile.provider.DocumentFile;
 
+import com.google.api.client.googleapis.json.GoogleJsonResponseException;
+
 import paulscode.android.mupen64plusae.R;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import paulscode.android.mupen64plusae.ActivityHelper;
 import paulscode.android.mupen64plusae.persistent.AppData;
@@ -66,12 +75,14 @@ import paulscode.android.mupen64plusae.util.GoogleDriveFileHolder;
 
 @SuppressWarnings("FieldCanBeLocal")
 public class SyncToGoogleDriveService extends JobService {
-    private static String TAG = "SyncToGoogleDriveService";
+    private static final String TAG = "SyncToGoogleDriveService";
 
+    private HandlerThread mHandlerThread;
     private Looper mServiceLooper;
     private ServiceHandler mServiceHandler;
 
-    private JobParameters mParams;
+    private final ConcurrentHashMap<Integer, AtomicBoolean> mCancelledJobs = new ConcurrentHashMap<>();
+    private final AtomicInteger mActiveJobs = new AtomicInteger(0);
     final static int JOB_ID = 97;
 
     private AppData mAppData = null;
@@ -79,7 +90,7 @@ public class SyncToGoogleDriveService extends JobService {
 
     final static int ONGOING_NOTIFICATION_ID = 1;
     final static String NOTIFICATION_CHANNEL_ID = "CopyFilesServiceChannel";
-    final static int NOTIFICATION_ID= 155;
+    final static int NOTIFICATION_ID = 155;
 
     /**
      * Class used for the client Binder.  Because we know this service always
@@ -93,6 +104,9 @@ public class SyncToGoogleDriveService extends JobService {
     }
 
     private DocumentFile getExternalGameFolder(String gameFolderName) {
+        if (TextUtils.isEmpty(mGlobalPrefs.externalFileStoragePath)) {
+            return null;
+        }
         File gameDataFolder = new File(mAppData.gameDataDir);
 
         DocumentFile sourceLocation = FileUtil.getDocumentFileTree(getApplicationContext(), Uri.parse(mGlobalPrefs.externalFileStoragePath));
@@ -108,6 +122,9 @@ public class SyncToGoogleDriveService extends JobService {
     }
 
     private DocumentFile getExternalFlatGameFolder() {
+        if (TextUtils.isEmpty(mGlobalPrefs.externalFileStoragePath)) {
+            return null;
+        }
         File gameDataFolder = new File(mAppData.gameDataDir);
 
         DocumentFile sourceLocation = FileUtil.getDocumentFileTree(getApplicationContext(), Uri.parse(mGlobalPrefs.externalFileStoragePath));
@@ -134,95 +151,204 @@ public class SyncToGoogleDriveService extends JobService {
             super(looper);
         }
 
-        private void backupGameData(DriveServiceHelper driveServiceHelper, String gameFolderName, String gameGoodName, String gameHeaderName) {
+        /**
+         * Uploads game save data safely by uploading the new copy first and deleting previous
+         * remote copies only after the new upload completes cleanly.
+         *
+         * @return true if finished (no reschedule needed), false if a transient failure/cancel occurred.
+         */
+        private boolean backupGameData(DriveServiceHelper driveServiceHelper, String gameFolderName,
+                                       String gameGoodName, String gameHeaderName,
+                                       AtomicBoolean cancelled) throws IOException {
             DocumentFile sourceData;
-            DocumentFile sourceFlataData;
-            // Copy game data from external storage
+            DocumentFile sourceFlatData;
             if (mGlobalPrefs.useExternalStorge) {
                 sourceData = getExternalGameFolder(gameFolderName);
-                sourceFlataData = getExternalFlatGameFolder();
+                sourceFlatData = getExternalFlatGameFolder();
             } else {
                 sourceData = getInternalGameFolder(gameFolderName);
-                sourceFlataData = getInternalFlatGameFolder();
+                sourceFlatData = getInternalFlatGameFolder();
             }
 
-            if (sourceData == null || sourceFlataData == null) {
-                Log.w(TAG, "Unable to retrieve game data folder");
-                return;
+            if (sourceData == null || !sourceData.exists() || sourceFlatData == null || !sourceFlatData.exists()) {
+                Log.w(TAG, "Unable to retrieve game data folder: " + gameFolderName);
+                return true;
             }
 
+            GoogleDriveFileHolder rootDriveFolder = driveServiceHelper.createFolderIfNotExist(getString(R.string.app_name_pro), null);
+            if (rootDriveFolder == null || rootDriveFolder.getId() == null) {
+                Log.w(TAG, "Unable to create google drive folder");
+                return false;
+            }
+
+            // Snapshot existing remote IDs before uploading so we only delete them after the new
+            // backup succeeds (preventing cloud data loss if network/auth fails mid-upload).
+            List<GoogleDriveFileHolder> oldFolders = driveServiceHelper.getExistingFolders(sourceData.getName(), rootDriveFolder.getId());
+            Set<String> oldFlatFileIds = new HashSet<>();
+            for (GoogleDriveFileHolder file : driveServiceHelper.getExistingFilesStartWith(gameGoodName, rootDriveFolder.getId())) {
+                if (file.getId() != null) {
+                    oldFlatFileIds.add(file.getId());
+                }
+            }
+            for (GoogleDriveFileHolder file : driveServiceHelper.getExistingFilesStartWith(gameHeaderName, rootDriveFolder.getId())) {
+                if (file.getId() != null) {
+                    oldFlatFileIds.add(file.getId());
+                }
+            }
+
+            GoogleDriveFileHolder newFolder = null;
+            List<GoogleDriveFileHolder> newFlatFiles = new ArrayList<>();
             try {
-                GoogleDriveFileHolder driveFile = driveServiceHelper.createFolderIfNotExist(getString(R.string.app_name_pro), null);
-
-                if (driveFile == null) {
-                    Log.w(TAG, "Unable to create google drive folder");
-                    return;
+                newFolder = driveServiceHelper.uploadFolder(getApplicationContext(), sourceData, rootDriveFolder.getId(), true, cancelled);
+                newFlatFiles.addAll(driveServiceHelper.uploadFilesThatStartWith(getApplicationContext(), sourceFlatData, rootDriveFolder.getId(), gameGoodName, cancelled));
+                if (!gameHeaderName.equals(gameGoodName)) {
+                    newFlatFiles.addAll(driveServiceHelper.uploadFilesThatStartWith(getApplicationContext(), sourceFlatData, rootDriveFolder.getId(), gameHeaderName, cancelled));
                 }
-                // Delete the old folder before uploading the new one
-                GoogleDriveFileHolder gameFolder = driveServiceHelper.getExistingFolder(sourceData.getName(), driveFile.getId());
-
-                if (gameFolder != null) {
-                    driveServiceHelper.deleteFolderFile(gameFolder.getId());
-                }
-
-
-                // Delete the old flat data file before uploading new one
-                List<GoogleDriveFileHolder> files = driveServiceHelper.getExistingFilesStartWith(gameGoodName, driveFile.getId());
-
-                for (GoogleDriveFileHolder file : files) {
-                    driveServiceHelper.deleteFolderFile(file.getId());
-                }
-
-                files = driveServiceHelper.getExistingFilesStartWith(gameHeaderName, driveFile.getId());
-
-                for (GoogleDriveFileHolder file : files) {
-                    driveServiceHelper.deleteFolderFile(file.getId());
-                }
-
-                driveServiceHelper.uploadFolder(getApplicationContext(), sourceData, driveFile.getId());
-                driveServiceHelper.uploadFilesThatStartWith(getApplicationContext(), sourceFlataData, driveFile.getId(), gameGoodName);
-                driveServiceHelper.uploadFilesThatStartWith(getApplicationContext(), sourceFlataData, driveFile.getId(), gameHeaderName);
-
             } catch (IOException e) {
-                e.printStackTrace();
+                // Clean up partial upload so the previous complete backup stays intact.
+                cleanupUploadedItems(driveServiceHelper, newFolder, newFlatFiles);
+                throw e;
+            }
+
+            // New backup is complete; now remove superseded copies.
+            for (GoogleDriveFileHolder oldFolder : oldFolders) {
+                if (oldFolder.getId() != null && (newFolder == null || !oldFolder.getId().equals(newFolder.getId()))) {
+                    try {
+                        driveServiceHelper.deleteFolderFile(oldFolder.getId());
+                    } catch (IOException e) {
+                        Log.w(TAG, "Failed to delete superseded Drive folder " + oldFolder.getId(), e);
+                    }
+                }
+            }
+            for (String oldFileId : oldFlatFileIds) {
+                try {
+                    driveServiceHelper.deleteFolderFile(oldFileId);
+                } catch (IOException e) {
+                    Log.w(TAG, "Failed to delete superseded Drive file " + oldFileId, e);
+                }
+            }
+
+            return true;
+        }
+
+        private void cleanupUploadedItems(DriveServiceHelper helper, GoogleDriveFileHolder folder,
+                                          List<GoogleDriveFileHolder> flatFiles) {
+            if (folder != null && folder.getId() != null) {
+                try {
+                    helper.deleteFolderFile(folder.getId());
+                } catch (IOException cleanupErr) {
+                    Log.w(TAG, "Failed to clean up partial Drive folder " + folder.getId(), cleanupErr);
+                }
+            }
+            for (GoogleDriveFileHolder file : flatFiles) {
+                if (file != null && file.getId() != null) {
+                    try {
+                        helper.deleteFolderFile(file.getId());
+                    } catch (IOException cleanupErr) {
+                        Log.w(TAG, "Failed to clean up partial Drive file " + file.getId(), cleanupErr);
+                    }
+                }
             }
         }
 
         @Override
         public void handleMessage(@NonNull Message msg) {
-            String accessToken = GoogleDriveAuthHelper.getAccessTokenBlocking(getApplicationContext());
-
-            if (accessToken != null) {
-
-                DriveServiceHelper driveServiceHelper = new DriveServiceHelper(
-                        DriveServiceHelper.getGoogleDriveService(accessToken, getString(R.string.app_name_pro)));
-
-                Bundle data = msg.getData();
-                String sourceGameDataDirName = data.getString(ActivityHelper.Keys.FILE_PATH);
-                String gameGoodName = data.getString(ActivityHelper.Keys.ROM_GOOD_NAME);
-                String gameHeaderName = data.getString(ActivityHelper.Keys.ROM_HEADER_NAME);
-
-                if (sourceGameDataDirName != null && gameGoodName != null && gameHeaderName != null) {
-
-                    //Show the notification
-                    initChannels(getApplicationContext());
-                    NotificationCompat.Builder builder =
-                            new NotificationCompat.Builder(getApplicationContext(), NOTIFICATION_CHANNEL_ID).setSmallIcon(R.drawable.icon)
-                                    .setContentTitle(getString(R.string.exportGoogleDriveService_exportNotificationTitle))
-                                    .setContentText(sourceGameDataDirName);
-                    NotificationManagerCompat notificationManager = NotificationManagerCompat.from(SyncToGoogleDriveService.this);
-                    if (ActivityCompat.checkSelfPermission(SyncToGoogleDriveService.this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                        notificationManager.notify(NOTIFICATION_ID, builder.build());
-                    }
-
-                    // Backup the data
-                    Log.d(TAG, "backing up: " + sourceGameDataDirName);
-                    backupGameData(driveServiceHelper, sourceGameDataDirName, gameGoodName, gameHeaderName);
-                    Log.d(TAG, "done backing up: " + sourceGameDataDirName);
-                }
+            JobParameters params = (JobParameters) msg.obj;
+            if (params == null) {
+                return;
             }
 
-            jobFinished(mParams,false);
+            int jobId = params.getJobId();
+            AtomicBoolean cancelled = mCancelledJobs.get(jobId);
+            if (cancelled == null) {
+                cancelled = new AtomicBoolean(false);
+            }
+
+            boolean wantsReschedule = false;
+            boolean notificationShown = false;
+            NotificationManagerCompat notificationManager = NotificationManagerCompat.from(SyncToGoogleDriveService.this);
+
+            try {
+                if (cancelled.get()) {
+                    wantsReschedule = true;
+                    return;
+                }
+
+                String accessToken = GoogleDriveAuthHelper.getAccessTokenBlocking(getApplicationContext());
+                if (accessToken == null) {
+                    Log.w(TAG, "Skipping Google Drive sync: no valid access token");
+                    return;
+                }
+
+                PersistableBundle extras = params.getExtras();
+                String sourceGameDataDirName = extras.getString(ActivityHelper.Keys.FILE_PATH);
+                String gameGoodName = extras.getString(ActivityHelper.Keys.ROM_GOOD_NAME);
+                String gameHeaderName = extras.getString(ActivityHelper.Keys.ROM_HEADER_NAME);
+
+                if (sourceGameDataDirName == null || gameGoodName == null || gameHeaderName == null) {
+                    return;
+                }
+
+                initChannels(getApplicationContext());
+                NotificationCompat.Builder builder =
+                        new NotificationCompat.Builder(getApplicationContext(), NOTIFICATION_CHANNEL_ID)
+                                .setSmallIcon(R.drawable.icon)
+                                .setContentTitle(getString(R.string.exportGoogleDriveService_exportNotificationTitle))
+                                .setContentText(sourceGameDataDirName)
+                                .setOngoing(true);
+                if (ActivityCompat.checkSelfPermission(SyncToGoogleDriveService.this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                    notificationManager.notify(NOTIFICATION_ID, builder.build());
+                    notificationShown = true;
+                }
+
+                Log.d(TAG, "backing up: " + sourceGameDataDirName);
+                boolean finished = runBackupWithTokenRetry(accessToken, sourceGameDataDirName, gameGoodName, gameHeaderName, cancelled);
+                if (finished) {
+                    Log.d(TAG, "done backing up: " + sourceGameDataDirName);
+                } else {
+                    wantsReschedule = true;
+                }
+            } finally {
+                mCancelledJobs.remove(jobId, cancelled);
+                if (mActiveJobs.decrementAndGet() <= 0) {
+                    mActiveJobs.set(0);
+                    if (notificationShown) {
+                        notificationManager.cancel(NOTIFICATION_ID);
+                    }
+                }
+                jobFinished(params, wantsReschedule);
+            }
+        }
+
+        private boolean runBackupWithTokenRetry(String accessToken, String sourceGameDataDirName,
+                                                String gameGoodName, String gameHeaderName,
+                                                AtomicBoolean cancelled) {
+            String token = accessToken;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                DriveServiceHelper driveServiceHelper = new DriveServiceHelper(
+                        DriveServiceHelper.getGoogleDriveService(token, getString(R.string.app_name_pro)));
+                try {
+                    return backupGameData(driveServiceHelper, sourceGameDataDirName, gameGoodName, gameHeaderName, cancelled);
+                } catch (GoogleJsonResponseException e) {
+                    if (e.getStatusCode() == 401 && attempt == 0 && !cancelled.get()) {
+                        Log.w(TAG, "Google Drive returned 401; refreshing OAuth token and retrying");
+                        token = GoogleDriveAuthHelper.refreshAccessTokenBlocking(getApplicationContext(), token);
+                        if (token != null) {
+                            continue;
+                        }
+                    }
+                    Log.e(TAG, "Google Drive API error during backup of " + sourceGameDataDirName, e);
+                    return false;
+                } catch (IOException e) {
+                    if (cancelled.get()) {
+                        Log.i(TAG, "Google Drive backup cancelled for " + sourceGameDataDirName);
+                    } else {
+                        Log.e(TAG, "IO error during Google Drive backup of " + sourceGameDataDirName, e);
+                    }
+                    return false;
+                }
+            }
+            return false;
         }
     }
 
@@ -251,16 +377,29 @@ public class SyncToGoogleDriveService extends JobService {
       // separate thread because the service normally runs in the process's
       // main thread, which we don't want to block.  We also make it
       // background priority so CPU-intensive work will not disrupt our UI.
-      HandlerThread thread = new HandlerThread("ServiceStartArguments",
+      mHandlerThread = new HandlerThread("SyncToGoogleDriveWorker",
               Process.THREAD_PRIORITY_BACKGROUND);
-      thread.start();
+      mHandlerThread.start();
 
       // Get the HandlerThread's Looper and use it for our Handler
-      mServiceLooper = thread.getLooper();
+      mServiceLooper = mHandlerThread.getLooper();
       mServiceHandler = new ServiceHandler(mServiceLooper);
 
       mAppData = new AppData(this);
       mGlobalPrefs = new GlobalPrefs( this, mAppData );
+    }
+
+    @Override
+    public void onDestroy() {
+        for (AtomicBoolean flag : mCancelledJobs.values()) {
+            flag.set(true);
+        }
+        mCancelledJobs.clear();
+        if (mHandlerThread != null) {
+            mHandlerThread.quitSafely();
+            mHandlerThread = null;
+        }
+        super.onDestroy();
     }
 
     /**
@@ -319,16 +458,12 @@ public class SyncToGoogleDriveService extends JobService {
             if (sourceGameDataDirName != null && gameGoodName != null && gameHeaderName != null) {
                 Log.d(TAG, "New path added: " + sourceGameDataDirName + " good name=" + gameGoodName +
                         " game header=" + gameHeaderName);
-                mParams = params;
 
-                // For each start request, send a message to start a job and deliver the
-                // start ID so we know which request we're stopping when we finish the job
+                mCancelledJobs.put(params.getJobId(), new AtomicBoolean(false));
+                mActiveJobs.incrementAndGet();
+
                 Message msgHandler = mServiceHandler.obtainMessage();
-                Bundle data = new Bundle();
-                data.putString(ActivityHelper.Keys.FILE_PATH, sourceGameDataDirName);
-                data.putString(ActivityHelper.Keys.ROM_GOOD_NAME, gameGoodName);
-                data.putString(ActivityHelper.Keys.ROM_HEADER_NAME, gameHeaderName);
-                msgHandler.setData(data);
+                msgHandler.obj = params;
                 mServiceHandler.sendMessage(msgHandler);
                 return true;
             }
@@ -338,6 +473,17 @@ public class SyncToGoogleDriveService extends JobService {
 
     @Override
     public boolean onStopJob(JobParameters params) {
+        if (params != null) {
+            AtomicBoolean cancelled = mCancelledJobs.get(params.getJobId());
+            if (cancelled != null) {
+                cancelled.set(true);
+            }
+        }
         return true;
+    }
+
+    @Override
+    public void onNetworkChanged(@NonNull JobParameters params) {
+        Log.d(TAG, "Network changed for job " + params.getJobId());
     }
 }

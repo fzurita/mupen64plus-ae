@@ -43,6 +43,8 @@ import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
 import androidx.documentfile.provider.DocumentFile;
 
+import com.google.api.client.googleapis.json.GoogleJsonResponseException;
+
 import paulscode.android.mupen64plusae.R;
 
 import java.io.File;
@@ -67,6 +69,7 @@ import paulscode.android.mupen64plusae.util.GoogleDriveFileHolder;
 public class DownloadFromGoogleDriveService extends Service
 {
     private int mStartId;
+    private HandlerThread mHandlerThread;
     private Looper mServiceLooper;
     private ServiceHandler mServiceHandler;
 
@@ -219,10 +222,6 @@ public class DownloadFromGoogleDriveService extends Service
             }
 
             if (accessToken != null && (singleGame || allData)) {
-                DriveServiceHelper driveServiceHelper = new DriveServiceHelper(
-                    DriveServiceHelper.getGoogleDriveService(accessToken, getString(R.string.app_name_pro)));
-
-                // Copy game data to external storage
                 DocumentFile destData;
                 if (mGlobalPrefs.useExternalStorge) {
                     destData = getExternalParentGameFolder();
@@ -231,45 +230,61 @@ public class DownloadFromGoogleDriveService extends Service
                 }
 
                 if (destData != null) {
-                    try {
-                        File gameDataFolder = new File(mAppData.gameDataDir);
-                        DocumentFile gameDataDir = FileUtil.createFolderIfNotPresent(getApplicationContext(), destData, gameDataFolder.getName());
+                    String token = accessToken;
+                    for (int attempt = 0; attempt < 2; attempt++) {
+                        DriveServiceHelper driveServiceHelper = new DriveServiceHelper(
+                                DriveServiceHelper.getGoogleDriveService(token, getString(R.string.app_name_pro)));
+                        try {
+                            File gameDataFolder = new File(mAppData.gameDataDir);
+                            DocumentFile gameDataDir = FileUtil.createFolderIfNotPresent(getApplicationContext(), destData, gameDataFolder.getName());
 
-                        // Delete the old folder before downloading the new one
-                        GoogleDriveFileHolder gameFolder = driveServiceHelper.getExistingFolder(getString(R.string.app_name_pro), null);
+                            GoogleDriveFileHolder gameFolder = driveServiceHelper.getExistingFolder(getString(R.string.app_name_pro), null);
 
-                        if (gameFolder != null && gameDataDir != null && !TextUtils.isEmpty(gameDataDir.getName())) {
-                            List<GoogleDriveFileHolder> files = driveServiceHelper.queryFiles(gameFolder.getId());
+                            if (gameFolder != null && gameDataDir != null && !TextUtils.isEmpty(gameDataDir.getName())) {
+                                List<GoogleDriveFileHolder> files = driveServiceHelper.queryFiles(gameFolder.getId());
 
-                            // If no game is specified, download all files
-                            for (GoogleDriveFileHolder file : files) {
-                                int maxStringLength = 30;
-                                int endIndex = Math.min(file.getName().length(), maxStringLength);
+                                for (GoogleDriveFileHolder file : files) {
+                                    int maxStringLength = 30;
+                                    int endIndex = Math.min(file.getName().length(), maxStringLength);
 
-                                if (containsSimlar(downloadItems, file.getName())) {
-                                    mCurrentDialogText = file.getName().substring(0, endIndex);
-                                    mListener.GetProgressDialog().setText(mCurrentDialogText);
+                                    if (containsSimlar(downloadItems, file.getName())) {
+                                        mCurrentDialogText = file.getName().substring(0, endIndex);
+                                        if (mListener != null && mListener.GetProgressDialog() != null) {
+                                            mListener.GetProgressDialog().setText(mCurrentDialogText);
+                                        }
 
-                                    // First delete the old before downloading
-                                    DocumentFile gameDataFile = gameDataDir.findFile(file.getName());
+                                        // First delete the old before downloading
+                                        DocumentFile gameDataFile = gameDataDir.findFile(file.getName());
 
-                                    if (gameDataFile != null) {
-                                        FileUtil.deleteFolder(gameDataFile);
+                                        if (gameDataFile != null) {
+                                            FileUtil.deleteFolder(gameDataFile);
+                                        }
+
+                                        // Then actually download
+                                        if (!driveServiceHelper.downloadFolder(getApplicationContext(), gameDataDir, file))
+                                        {
+                                            Log.d("DownloadFromGDrive", "Unable to download folder");
+                                        }
                                     }
 
-                                    // Then actually download
-                                    if (!driveServiceHelper.downloadFolder(getApplicationContext(), gameDataDir, file))
-                                    {
-                                        Log.d("DownloadFromGDrive", "Unable to download folder");
-                                    }
+                                    if (mbStopped) break;
                                 }
-
-                                if (mbStopped) break;
                             }
+                            break;
+                        } catch (GoogleJsonResponseException e) {
+                            if (e.getStatusCode() == 401 && attempt == 0 && !mbStopped) {
+                                Log.w("DownloadFromGDrive", "Google Drive returned 401; refreshing OAuth token and retrying");
+                                token = GoogleDriveAuthHelper.refreshAccessTokenBlocking(getApplicationContext(), token);
+                                if (token != null) {
+                                    continue;
+                                }
+                            }
+                            e.printStackTrace();
+                            break;
+                        } catch (IOException e) {
+                            e.printStackTrace();
+                            break;
                         }
-
-                    } catch (IOException e) {
-                        e.printStackTrace();
                     }
                 }
             }
@@ -309,12 +324,12 @@ public class DownloadFromGoogleDriveService extends Service
         // separate thread because the service normally runs in the process's
         // main thread, which we don't want to block.  We also make it
         // background priority so CPU-intensive work will not disrupt our UI.
-        HandlerThread thread = new HandlerThread("ServiceStartArguments",
+        mHandlerThread = new HandlerThread("DownloadFromGoogleDriveWorker",
                 Process.THREAD_PRIORITY_BACKGROUND);
-        thread.start();
+        mHandlerThread.start();
 
         // Get the HandlerThread's Looper and use it for our Handler
-        mServiceLooper = thread.getLooper();
+        mServiceLooper = mHandlerThread.getLooper();
         mServiceHandler = new ServiceHandler(mServiceLooper);
 
         //Show the notification
@@ -359,11 +374,17 @@ public class DownloadFromGoogleDriveService extends Service
     
     @Override
     public void onDestroy()
-    {        
+    {
+        mbStopped = true;
+        if (mHandlerThread != null) {
+            mHandlerThread.quitSafely();
+            mHandlerThread = null;
+        }
         if (mListener != null)
         {
             mListener.onServiceDestroyed();
         }
+        super.onDestroy();
     }
 
     void stop() {

@@ -29,17 +29,18 @@ import android.util.Pair;
 
 import androidx.documentfile.provider.DocumentFile;
 
+import com.google.api.client.googleapis.json.GoogleJsonResponseException;
 import com.google.api.client.http.AbstractInputStreamContent;
 import com.google.api.client.http.ByteArrayContent;
 import com.google.api.client.http.HttpRequestInitializer;
+import com.google.api.client.http.InputStreamContent;
 import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.services.drive.Drive;
 import com.google.api.services.drive.model.File;
 import com.google.api.services.drive.model.FileList;
 
-import org.apache.commons.io.IOUtils;
-
+import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -50,6 +51,7 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.annotation.Nullable;
 
@@ -99,6 +101,14 @@ public class DriveServiceHelper {
     public static String EXPORT_TYPE_JSON = "application/vnd.google-apps.script+json";
 
     private static final String TAG = "DriveServiceHelper";
+    private static final int CONNECT_TIMEOUT_MS = 30_000;
+    private static final int READ_TIMEOUT_MS = 60_000;
+    private static final int DRIVE_PAGE_SIZE = 1000;
+    private static final String DEFAULT_BINARY_MIME_TYPE = "application/octet-stream";
+
+    private static String escapeQueryValue(String value) {
+        return value.replace("\\", "\\\\").replace("'", "\\'");
+    }
 
 
     public DriveServiceHelper(Drive driveService)
@@ -108,8 +118,11 @@ public class DriveServiceHelper {
 
     public static Drive getGoogleDriveService(String accessToken, String appName)
     {
-        HttpRequestInitializer requestInitializer = request ->
-                request.getHeaders().setAuthorization("Bearer " + accessToken);
+        HttpRequestInitializer requestInitializer = request -> {
+            request.getHeaders().setAuthorization("Bearer " + accessToken);
+            request.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            request.setReadTimeout(READ_TIMEOUT_MS);
+        };
 
         return new com.google.api.services.drive.Drive.Builder(
                 new NetHttpTransport(),
@@ -191,11 +204,11 @@ public class DriveServiceHelper {
         GoogleDriveFileHolder googleDriveFileHolder = new GoogleDriveFileHolder();
 
         FileList result = mDriveService.files().list()
-                .setQ("mimeType = 'text/plain' and name = '" + fileName + "' ")
+                .setQ("mimeType = 'text/plain' and name = '" + escapeQueryValue(fileName) + "' and trashed = false")
                 .setSpaces("drive")
                 .execute();
 
-        if (result.getFiles().size() > 0) {
+        if (result.getFiles() != null && !result.getFiles().isEmpty()) {
             googleDriveFileHolder.setId(result.getFiles().get(0).getId());
             return googleDriveFileHolder;
         } else {
@@ -254,11 +267,24 @@ public class DriveServiceHelper {
 
         List<GoogleDriveFileHolder> files = queryFiles(folderId);
 
-        if (files.size() > 0) {
-            for ( GoogleDriveFileHolder driveFile : files) {
-                if (driveFile.getName().equals(folderName)) {
-                    result = driveFile;
-                }
+        for (GoogleDriveFileHolder driveFile : files) {
+            if (driveFile.isDirectory() && folderName.equals(driveFile.getName())) {
+                result = driveFile;
+            }
+        }
+
+        return result;
+    }
+
+    public List<GoogleDriveFileHolder> getExistingFolders(final String folderName, final String folderId) throws IOException
+    {
+        List<GoogleDriveFileHolder> result = new ArrayList<>();
+
+        List<GoogleDriveFileHolder> files = queryFiles(folderId);
+
+        for (GoogleDriveFileHolder driveFile : files) {
+            if (driveFile.isDirectory() && folderName.equals(driveFile.getName())) {
+                result.add(driveFile);
             }
         }
 
@@ -271,11 +297,9 @@ public class DriveServiceHelper {
 
         List<GoogleDriveFileHolder> files = queryFiles(folderId);
 
-        if (files.size() > 0) {
-            for ( GoogleDriveFileHolder driveFile : files) {
-                if (driveFile.getName().startsWith(fileStartsWith) && !driveFile.isDirectory()) {
-                    result.add(driveFile);
-                }
+        for (GoogleDriveFileHolder driveFile : files) {
+            if (driveFile.getName() != null && driveFile.getName().startsWith(fileStartsWith) && !driveFile.isDirectory()) {
+                result.add(driveFile);
             }
         }
 
@@ -339,17 +363,15 @@ public class DriveServiceHelper {
 
     public void deleteFolderFile(final String fileId) throws IOException
     {
-        // Retrieve the metadata as a File object.
         if (fileId != null) {
-            List<GoogleDriveFileHolder> files = queryFiles(fileId);
-
-            if (files.size() > 0) {
-                for ( GoogleDriveFileHolder driveFile : files) {
-                    deleteFolderFile(driveFile.getId());
+            try {
+                // Drive API v3 deletes folders and all their descendants in a single request.
+                mDriveService.files().delete(fileId).execute();
+            } catch (GoogleJsonResponseException e) {
+                if (e.getStatusCode() != 404) {
+                    throw e;
                 }
             }
-
-            mDriveService.files().delete(fileId).execute();
         }
     }
 
@@ -365,86 +387,111 @@ public class DriveServiceHelper {
 
     public GoogleDriveFileHolder uploadFile(Context context, final Uri localFile, final String mimeType, @Nullable final String folderId) throws IOException
     {
-        // Retrieve the metadata as a File object.
-        List<String> root;
-        if (folderId == null) {
-            root = Collections.singletonList("root");
-        } else {
-            root = Collections.singletonList(folderId);
-        }
+        List<String> root = folderId == null
+                ? Collections.singletonList("root")
+                : Collections.singletonList(folderId);
 
         DocumentFile file = FileUtil.getDocumentFileSingle(context, localFile);
-
-        ParcelFileDescriptor parcelFileDescriptor = null;
-
-        try {
-            if (file != null) {
-                parcelFileDescriptor = context.getContentResolver().openFileDescriptor(file.getUri(), "r");
-            }
-        } catch (IllegalArgumentException|IllegalStateException e) {
-            e.printStackTrace();
-            Log.e(TAG, "Unable to save data to google drive");
+        if (file == null) {
+            throw new IOException("Unable to resolve local file for Google Drive upload: " + localFile);
         }
 
-        GoogleDriveFileHolder googleDriveFileHolder = new GoogleDriveFileHolder();
+        String resolvedMimeType = (mimeType == null || mimeType.isEmpty())
+                ? DEFAULT_BINARY_MIME_TYPE
+                : mimeType;
 
-        InputStream inputData;
-        if (parcelFileDescriptor != null) {
-            inputData = new FileInputStream(parcelFileDescriptor.getFileDescriptor());
+        try (ParcelFileDescriptor parcelFileDescriptor =
+                     context.getContentResolver().openFileDescriptor(file.getUri(), "r")) {
+            if (parcelFileDescriptor == null) {
+                throw new IOException("Unable to open file descriptor for Google Drive upload: " + file.getName());
+            }
 
-            byte[] inputDataArray = IOUtils.toByteArray(inputData);
-            // Convert content to an AbstractInputStreamContent instance.
-            ByteArrayContent contentStream = new ByteArrayContent("", inputDataArray);
+            long statSize = parcelFileDescriptor.getStatSize();
+            try (InputStream rawStream = new FileInputStream(parcelFileDescriptor.getFileDescriptor());
+                 BufferedInputStream bufferedStream = new BufferedInputStream(rawStream)) {
+                InputStreamContent contentStream = new InputStreamContent(resolvedMimeType, bufferedStream);
+                if (statSize >= 0) {
+                    contentStream.setLength(statSize);
+                }
 
-            File metadata = new File()
-                    .setParents(root)
-                    .setMimeType(mimeType)
-                    .setName(file.getName());
+                File metadata = new File()
+                        .setParents(root)
+                        .setMimeType(resolvedMimeType)
+                        .setName(file.getName());
 
-            try {
                 File fileMeta = mDriveService.files().create(metadata, contentStream).execute();
+                if (fileMeta == null) {
+                    throw new IOException("Null result when uploading file: " + file.getName());
+                }
+
+                GoogleDriveFileHolder googleDriveFileHolder = new GoogleDriveFileHolder();
                 googleDriveFileHolder.setId(fileMeta.getId());
                 googleDriveFileHolder.setName(fileMeta.getName());
-            } catch (SecurityException e) {
-                e.printStackTrace();
+                return googleDriveFileHolder;
             }
+        } catch (IllegalArgumentException | IllegalStateException | SecurityException e) {
+            Log.e(TAG, "Unable to save data to google drive: " + file.getName(), e);
+            throw new IOException("Unable to read local file for Google Drive upload: " + file.getName(), e);
         }
-
-        return googleDriveFileHolder;
     }
 
     public GoogleDriveFileHolder uploadFolder(Context context, final DocumentFile sourceData, @Nullable final String folderId) throws IOException
     {
-        Log.d(TAG, "creating folder " + sourceData.getName() );
-        GoogleDriveFileHolder folder = createFolderIfNotExist(sourceData.getName(), folderId);
+        return uploadFolder(context, sourceData, folderId, false, null);
+    }
+
+    public GoogleDriveFileHolder uploadFolder(Context context, final DocumentFile sourceData, @Nullable final String folderId,
+                                              boolean createFresh, @Nullable AtomicBoolean cancelled) throws IOException
+    {
+        if (cancelled != null && cancelled.get()) {
+            throw new IOException("Google Drive upload cancelled");
+        }
+
+        Log.d(TAG, "creating folder " + sourceData.getName());
+        GoogleDriveFileHolder folder = createFresh
+                ? createFolder(sourceData.getName(), folderId)
+                : createFolderIfNotExist(sourceData.getName(), folderId);
 
         DocumentFile[] localFiles = sourceData.listFiles();
 
         for (DocumentFile file : localFiles) {
+            if (cancelled != null && cancelled.get()) {
+                throw new IOException("Google Drive upload cancelled");
+            }
             if (file.isDirectory()) {
-
-                Log.d(TAG, "is folder " + file.getName() );
-
-                uploadFolder(context, file, folder.getId());
+                Log.d(TAG, "is folder " + file.getName());
+                uploadFolder(context, file, folder.getId(), createFresh, cancelled);
             } else {
-                Log.d(TAG, "is file " + file.getName() );
-                uploadFile(context, file.getUri(), "", folder.getId());
+                Log.d(TAG, "is file " + file.getName());
+                uploadFile(context, file.getUri(), DEFAULT_BINARY_MIME_TYPE, folder.getId());
             }
         }
 
         return folder;
     }
 
-    public void uploadFilesThatStartWith(Context context, final DocumentFile sourceData, @Nullable final String folderId, String startsWith) throws IOException
+    public List<GoogleDriveFileHolder> uploadFilesThatStartWith(Context context, final DocumentFile sourceData,
+                                                                @Nullable final String folderId, String startsWith,
+                                                                @Nullable AtomicBoolean cancelled) throws IOException
     {
+        List<GoogleDriveFileHolder> uploaded = new ArrayList<>();
         DocumentFile[] localFiles = sourceData.listFiles();
 
         for (DocumentFile file : localFiles) {
+            if (cancelled != null && cancelled.get()) {
+                throw new IOException("Google Drive upload cancelled");
+            }
             if (!file.isDirectory() && file.getName() != null && file.getName().startsWith(startsWith)) {
-                Log.d(TAG, "uploading file " + file.getName() );
-                uploadFile(context, file.getUri(), "", folderId);
+                Log.d(TAG, "uploading file " + file.getName());
+                uploaded.add(uploadFile(context, file.getUri(), DEFAULT_BINARY_MIME_TYPE, folderId));
             }
         }
+        return uploaded;
+    }
+
+    public void uploadFilesThatStartWith(Context context, final DocumentFile sourceData, @Nullable final String folderId, String startsWith) throws IOException
+    {
+        uploadFilesThatStartWith(context, sourceData, folderId, startsWith, null);
     }
 
     public boolean downloadFolder(Context context, final DocumentFile destData, GoogleDriveFileHolder folder) throws IOException
@@ -485,17 +532,19 @@ public class DriveServiceHelper {
         List<GoogleDriveFileHolder> googleDriveFileHolderList = new ArrayList<>();
         // Retrive the metadata as a File object.
         FileList result = mDriveService.files().list()
-                .setQ("mimeType = '" + TYPE_GOOGLE_DRIVE_FOLDER + "' and name = '" + folderName + "' ")
+                .setQ("mimeType = '" + TYPE_GOOGLE_DRIVE_FOLDER + "' and name = '" + escapeQueryValue(folderName) + "' and trashed = false")
                 .setSpaces("drive")
                 .execute();
 
-        for (int i = 0; i < result.getFiles().size(); i++) {
+        if (result.getFiles() != null) {
+            for (int i = 0; i < result.getFiles().size(); i++) {
 
-            GoogleDriveFileHolder googleDriveFileHolder = new GoogleDriveFileHolder();
-            googleDriveFileHolder.setId(result.getFiles().get(i).getId());
-            googleDriveFileHolder.setName(result.getFiles().get(i).getName());
+                GoogleDriveFileHolder googleDriveFileHolder = new GoogleDriveFileHolder();
+                googleDriveFileHolder.setId(result.getFiles().get(i).getId());
+                googleDriveFileHolder.setName(result.getFiles().get(i).getName());
 
-            googleDriveFileHolderList.add(googleDriveFileHolder);
+                googleDriveFileHolderList.add(googleDriveFileHolder);
+            }
         }
 
         return googleDriveFileHolderList;
@@ -506,20 +555,20 @@ public class DriveServiceHelper {
         List<GoogleDriveFileHolder> googleDriveFileHolderList = new ArrayList<>();
         // Retrive the metadata as a File object.
         FileList result = mDriveService.files().list()
-                .setQ("name = '" + fileName + "' and mimeType ='" + mimeType + "'")
+                .setQ("name = '" + escapeQueryValue(fileName) + "' and mimeType = '" + escapeQueryValue(mimeType) + "' and trashed = false")
                 .setSpaces("drive")
                 .setFields("files(id, name,size,createdTime,modifiedTime,starred)")
                 .execute();
 
-
-        for (int i = 0; i < result.getFiles().size(); i++) {
-            GoogleDriveFileHolder googleDriveFileHolder = new GoogleDriveFileHolder();
-            googleDriveFileHolder.setId(result.getFiles().get(i).getId());
-            googleDriveFileHolder.setName(result.getFiles().get(i).getName());
-            googleDriveFileHolder.setModifiedTime(result.getFiles().get(i).getModifiedTime());
-            googleDriveFileHolder.setSize(result.getFiles().get(i).getSize());
-            googleDriveFileHolderList.add(googleDriveFileHolder);
-
+        if (result.getFiles() != null) {
+            for (int i = 0; i < result.getFiles().size(); i++) {
+                GoogleDriveFileHolder googleDriveFileHolder = new GoogleDriveFileHolder();
+                googleDriveFileHolder.setId(result.getFiles().get(i).getId());
+                googleDriveFileHolder.setName(result.getFiles().get(i).getName());
+                googleDriveFileHolder.setModifiedTime(result.getFiles().get(i).getModifiedTime());
+                googleDriveFileHolder.setSize(result.getFiles().get(i).getSize());
+                googleDriveFileHolderList.add(googleDriveFileHolder);
+            }
         }
 
         return googleDriveFileHolderList;
@@ -527,9 +576,9 @@ public class DriveServiceHelper {
 
     public void downloadFile(final java.io.File fileSaveLocation, final String fileId) throws IOException
     {
-        // Retrieve the metadata as a File object.
-        OutputStream outputStream = new FileOutputStream(fileSaveLocation);
-        mDriveService.files().get(fileId).executeMediaAndDownloadTo(outputStream);
+        try (OutputStream outputStream = new FileOutputStream(fileSaveLocation)) {
+            mDriveService.files().get(fileId).executeMediaAndDownloadTo(outputStream);
+        }
     }
 
     public boolean downloadFile(Context context, final DocumentFile fileSaveLocation, final GoogleDriveFileHolder file)
@@ -579,9 +628,9 @@ public class DriveServiceHelper {
 
     public void exportFile(final java.io.File fileSaveLocation, final String fileId, final String mimeType) throws IOException
     {
-        // Retrieve the metadata as a File object.
-        OutputStream outputStream = new FileOutputStream(fileSaveLocation);
-        mDriveService.files().export(fileId, mimeType).executeMediaAndDownloadTo(outputStream);
+        try (OutputStream outputStream = new FileOutputStream(fileSaveLocation)) {
+            mDriveService.files().export(fileId, mimeType).executeMediaAndDownloadTo(outputStream);
+        }
     }
 
     /**
@@ -611,36 +660,42 @@ public class DriveServiceHelper {
     public List<GoogleDriveFileHolder> queryFiles() throws IOException
     {
         List<GoogleDriveFileHolder> googleDriveFileHolderList = new ArrayList<>();
+        String pageToken = null;
 
-        FileList result = mDriveService.files().list().setFields("files(id, name,size,createdTime,modifiedTime,starred,mimeType)").setSpaces("drive").execute();
+        do {
+            FileList result = mDriveService.files().list()
+                    .setQ("trashed = false")
+                    .setPageSize(DRIVE_PAGE_SIZE)
+                    .setPageToken(pageToken)
+                    .setFields("nextPageToken, files(id, name, size, createdTime, modifiedTime, starred, mimeType)")
+                    .setSpaces("drive")
+                    .execute();
 
-        for (int i = 0; i < result.getFiles().size(); i++) {
-
-            GoogleDriveFileHolder googleDriveFileHolder = new GoogleDriveFileHolder();
-            googleDriveFileHolder.setId(result.getFiles().get(i).getId());
-            googleDriveFileHolder.setName(result.getFiles().get(i).getName());
-            if (result.getFiles().get(i).getSize() != null) {
-                googleDriveFileHolder.setSize(result.getFiles().get(i).getSize());
+            if (result.getFiles() != null) {
+                for (File driveFile : result.getFiles()) {
+                    GoogleDriveFileHolder googleDriveFileHolder = new GoogleDriveFileHolder();
+                    googleDriveFileHolder.setId(driveFile.getId());
+                    googleDriveFileHolder.setName(driveFile.getName());
+                    if (driveFile.getSize() != null) {
+                        googleDriveFileHolder.setSize(driveFile.getSize());
+                    }
+                    if (driveFile.getModifiedTime() != null) {
+                        googleDriveFileHolder.setModifiedTime(driveFile.getModifiedTime());
+                    }
+                    if (driveFile.getCreatedTime() != null) {
+                        googleDriveFileHolder.setCreatedTime(driveFile.getCreatedTime());
+                    }
+                    if (driveFile.getStarred() != null) {
+                        googleDriveFileHolder.setStarred(driveFile.getStarred());
+                    }
+                    if (driveFile.getMimeType() != null) {
+                        googleDriveFileHolder.setMimeType(driveFile.getMimeType());
+                    }
+                    googleDriveFileHolderList.add(googleDriveFileHolder);
+                }
             }
-
-            if (result.getFiles().get(i).getModifiedTime() != null) {
-                googleDriveFileHolder.setModifiedTime(result.getFiles().get(i).getModifiedTime());
-            }
-
-            if (result.getFiles().get(i).getCreatedTime() != null) {
-                googleDriveFileHolder.setCreatedTime(result.getFiles().get(i).getCreatedTime());
-            }
-
-            if (result.getFiles().get(i).getStarred() != null) {
-                googleDriveFileHolder.setStarred(result.getFiles().get(i).getStarred());
-            }
-
-            if (result.getFiles().get(i).getMimeType() != null) {
-                googleDriveFileHolder.setMimeType(result.getFiles().get(i).getMimeType());
-            }
-            googleDriveFileHolderList.add(googleDriveFileHolder);
-
-        }
+            pageToken = result.getNextPageToken();
+        } while (pageToken != null);
 
         return googleDriveFileHolderList;
     }
@@ -650,49 +705,52 @@ public class DriveServiceHelper {
         Log.d(TAG, "Query files on folder id=" + folderId);
 
         List<GoogleDriveFileHolder> googleDriveFileHolderList = new ArrayList<>();
-        String parent = "root";
-        if (folderId != null) {
-            parent = folderId;
-        }
+        String parent = folderId != null ? folderId : "root";
+        String pageToken = null;
 
-        FileList result = mDriveService.files().list().setQ("'" + parent + "' in parents").setFields("files(id, name,size,createdTime,modifiedTime,starred,mimeType)").setSpaces("drive").execute();
+        do {
+            FileList result = mDriveService.files().list()
+                    .setQ("'" + escapeQueryValue(parent) + "' in parents and trashed = false")
+                    .setPageSize(DRIVE_PAGE_SIZE)
+                    .setPageToken(pageToken)
+                    .setFields("nextPageToken, files(id, name, size, createdTime, modifiedTime, starred, mimeType)")
+                    .setSpaces("drive")
+                    .execute();
 
-        Log.d(TAG, "Query yielded " + result.getFiles().size() + " files.");
+            List<File> files = result.getFiles();
+            if (files != null) {
+                Log.d(TAG, "Query yielded " + files.size() + " files.");
 
-        for (int i = 0; i < result.getFiles().size(); i++) {
+                for (File driveFile : files) {
+                    GoogleDriveFileHolder googleDriveFileHolder = new GoogleDriveFileHolder();
+                    googleDriveFileHolder.setId(driveFile.getId());
+                    googleDriveFileHolder.setName(driveFile.getName());
+                    if (driveFile.getSize() != null) {
+                        googleDriveFileHolder.setSize(driveFile.getSize());
+                    }
+                    if (driveFile.getModifiedTime() != null) {
+                        googleDriveFileHolder.setModifiedTime(driveFile.getModifiedTime());
+                    }
+                    if (driveFile.getCreatedTime() != null) {
+                        googleDriveFileHolder.setCreatedTime(driveFile.getCreatedTime());
+                    }
+                    if (driveFile.getStarred() != null) {
+                        googleDriveFileHolder.setStarred(driveFile.getStarred());
+                    }
+                    if (driveFile.getMimeType() != null) {
+                        googleDriveFileHolder.setMimeType(driveFile.getMimeType());
+                    }
 
-            GoogleDriveFileHolder googleDriveFileHolder = new GoogleDriveFileHolder();
-            googleDriveFileHolder.setId(result.getFiles().get(i).getId());
-            googleDriveFileHolder.setName(result.getFiles().get(i).getName());
-            if (result.getFiles().get(i).getSize() != null) {
-                googleDriveFileHolder.setSize(result.getFiles().get(i).getSize());
+                    if (googleDriveFileHolder.getName() != null && !googleDriveFileHolder.getName().equals("null")) {
+                        Log.d(TAG, "Adding file: " + googleDriveFileHolder.getName());
+                        googleDriveFileHolderList.add(googleDriveFileHolder);
+                    } else {
+                        Log.d(TAG, "Not adding file because name was null");
+                    }
+                }
             }
-
-            if (result.getFiles().get(i).getModifiedTime() != null) {
-                googleDriveFileHolder.setModifiedTime(result.getFiles().get(i).getModifiedTime());
-            }
-
-            if (result.getFiles().get(i).getCreatedTime() != null) {
-                googleDriveFileHolder.setCreatedTime(result.getFiles().get(i).getCreatedTime());
-            }
-
-            if (result.getFiles().get(i).getStarred() != null) {
-                googleDriveFileHolder.setStarred(result.getFiles().get(i).getStarred());
-            }
-            if (result.getFiles().get(i).getMimeType() != null) {
-                googleDriveFileHolder.setMimeType(result.getFiles().get(i).getMimeType());
-            }
-
-            if (!googleDriveFileHolder.getName().equals("null")) {
-
-                Log.d(TAG, "Adding file: " + googleDriveFileHolder.getName());
-                googleDriveFileHolderList.add(googleDriveFileHolder);
-            }
-            else
-            {
-                Log.d(TAG, "Not adding file because name was null");
-            }
-        }
+            pageToken = result.getNextPageToken();
+        } while (pageToken != null);
 
         return googleDriveFileHolderList;
     }
