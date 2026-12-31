@@ -2052,19 +2052,23 @@ namespace RT64 {
             }
             workload.hasDeferredUploads = !workload.deferredUploads.empty();
             if (renderToRDRAM) {
-                // Keep State::framebufferManager tracking coherent for checkRDRAM.
+                // Keep State::framebufferManager tracking coherent for checkRDRAM and FBInfo.
                 for (uint32_t f = 0; f < workload.fbPairCount; f++) {
                     const FramebufferPair &fbPair = workload.fbPairs[f];
                     if (!fbPair.drawColorRect.isEmpty()) {
                         Framebuffer *cFb = framebufferManager.find(fbPair.colorImage.address);
                         if (cFb != nullptr) {
+                            cFb->lastWriteType = Framebuffer::Type::Color;
+                            cFb->lastWriteFmt = fbPair.colorImage.fmt;
                             cFb->ijimNativeSynced = false;
                         }
-                        if (fbPair.depthRead || fbPair.depthWrite) {
-                            Framebuffer *dFb = framebufferManager.find(fbPair.depthImage.address);
-                            if (dFb != nullptr) {
-                                dFb->ijimNativeSynced = false;
-                            }
+                    }
+                    if ((fbPair.depthRead || fbPair.depthWrite) && !fbPair.drawDepthRect.isEmpty()) {
+                        Framebuffer *dFb = framebufferManager.find(fbPair.depthImage.address);
+                        if (dFb != nullptr) {
+                            dFb->lastWriteType = Framebuffer::Type::Depth;
+                            dFb->lastWriteFmt = G_IM_FMT_DEPTH;
+                            dFb->ijimNativeSynced = false;
                         }
                     }
                 }
