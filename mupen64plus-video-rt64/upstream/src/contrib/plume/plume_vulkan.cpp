@@ -4284,6 +4284,7 @@ namespace plume {
         vkGetPhysicalDeviceProperties(physicalDevice, &physicalDeviceProperties);
 
         const uint32_t deviceApiVersion = std::min(renderInterface->appInfo.apiVersion, physicalDeviceProperties.apiVersion);
+        const bool isVulkan11OrHigher = (deviceApiVersion >= VK_API_VERSION_1_1);
         const bool isVulkan12OrHigher = (deviceApiVersion >= VK_API_VERSION_1_2);
 
         // Check for supported features.
@@ -4359,11 +4360,17 @@ namespace plume {
         VkPhysicalDeviceFeatures2 deviceFeatures = {};
         deviceFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         deviceFeatures.pNext = featuresChain;
-        vkGetPhysicalDeviceFeatures2(physicalDevice, &deviceFeatures);
+        const bool hasProperties2 = isVulkan11OrHigher && (vkGetPhysicalDeviceFeatures2 != nullptr) && (vkGetPhysicalDeviceProperties2 != nullptr);
+        if (hasProperties2) {
+            vkGetPhysicalDeviceFeatures2(physicalDevice, &deviceFeatures);
+        }
+        else {
+            vkGetPhysicalDeviceFeatures(physicalDevice, &deviceFeatures.features);
+        }
 
         // Check for properties.
         VkPhysicalDeviceDescriptorIndexingProperties indexingProperties = {};
-        if (descriptorIndexingFound) {
+        if (descriptorIndexingFound && hasProperties2) {
             indexingProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
 
             VkPhysicalDeviceProperties2 deviceProperties2 = {};
@@ -4372,7 +4379,7 @@ namespace plume {
             vkGetPhysicalDeviceProperties2(physicalDevice, &deviceProperties2);
         }
 
-        if (rayTracingFound) {
+        if (rayTracingFound && hasProperties2) {
             rtPipelineProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR;
 
             VkPhysicalDeviceProperties2 deviceProperties2 = {};
@@ -4382,7 +4389,7 @@ namespace plume {
         }
 
         const bool sampleLocationsFound = supportedOptionalExtensions.find(VK_EXT_SAMPLE_LOCATIONS_EXTENSION_NAME) != supportedOptionalExtensions.end();
-        if (sampleLocationsFound) {
+        if (sampleLocationsFound && hasProperties2) {
             sampleLocationProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT;
 
             VkPhysicalDeviceProperties2 deviceProperties2 = {};
@@ -4614,11 +4621,13 @@ namespace plume {
         vmaFunctions.vkMapMemory = vkMapMemory;
         vmaFunctions.vkUnmapMemory = vkUnmapMemory;
         vmaFunctions.vkCmdCopyBuffer = vkCmdCopyBuffer;
-        vmaFunctions.vkGetBufferMemoryRequirements2KHR = vkGetBufferMemoryRequirements2;
-        vmaFunctions.vkGetImageMemoryRequirements2KHR = vkGetImageMemoryRequirements2;
-        vmaFunctions.vkBindBufferMemory2KHR = vkBindBufferMemory2;
-        vmaFunctions.vkBindImageMemory2KHR = vkBindImageMemory2;
-        vmaFunctions.vkGetPhysicalDeviceMemoryProperties2KHR = vkGetPhysicalDeviceMemoryProperties2;
+        if (isVulkan11OrHigher) {
+            vmaFunctions.vkGetBufferMemoryRequirements2KHR = vkGetBufferMemoryRequirements2;
+            vmaFunctions.vkGetImageMemoryRequirements2KHR = vkGetImageMemoryRequirements2;
+            vmaFunctions.vkBindBufferMemory2KHR = vkBindBufferMemory2;
+            vmaFunctions.vkBindImageMemory2KHR = vkBindImageMemory2;
+            vmaFunctions.vkGetPhysicalDeviceMemoryProperties2KHR = vkGetPhysicalDeviceMemoryProperties2;
+        }
 
         VmaAllocatorCreateInfo allocatorInfo = {};
         allocatorInfo.flags |= bufferDeviceAddressSupported ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0;
