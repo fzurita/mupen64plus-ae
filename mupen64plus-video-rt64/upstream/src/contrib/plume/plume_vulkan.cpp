@@ -5069,10 +5069,14 @@ namespace plume {
 
     RenderSampleCounts VulkanDevice::getSampleCountsSupported(RenderFormat format) const {
         if (RenderFormatIsDepth(format)) {
-            return RenderSampleCounts(physicalDeviceProperties.limits.framebufferDepthSampleCounts);
+            return RenderSampleCounts(
+                physicalDeviceProperties.limits.framebufferDepthSampleCounts &
+                physicalDeviceProperties.limits.sampledImageDepthSampleCounts);
         }
         else {
-            return RenderSampleCounts(physicalDeviceProperties.limits.framebufferColorSampleCounts);
+            return RenderSampleCounts(
+                physicalDeviceProperties.limits.framebufferColorSampleCounts &
+                physicalDeviceProperties.limits.sampledImageColorSampleCounts);
         }
     }
 
