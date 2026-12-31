@@ -104,7 +104,7 @@ namespace plume {
         const VulkanTexture *texture = nullptr;
         RenderTextureViewDesc desc;
 
-        VulkanTextureView(const VulkanTexture *texture, const RenderTextureViewDesc &desc);
+        VulkanTextureView(const VulkanTexture *texture, const RenderTextureViewDesc &desc, bool includeStencilAspect = false);
         ~VulkanTextureView() override;
     };
 
@@ -426,8 +426,11 @@ namespace plume {
         bool updateAfterBindSupported = false;
         bool serializePipelineCreation = false;
         VkShaderStageFlags descriptorStageFlags = VK_SHADER_STAGE_ALL;
+        VkFormat depth32Format = VK_FORMAT_D32_SFLOAT;
         VkPipelineCache pipelineCache = VK_NULL_HANDLE;
         mutable std::mutex pipelineCreateMutex;
+
+        VkFormat resolveFormat(RenderFormat format) const;
 
         VulkanDevice(VulkanInterface *renderInterface, const std::string &preferredDeviceName);
         ~VulkanDevice() override;

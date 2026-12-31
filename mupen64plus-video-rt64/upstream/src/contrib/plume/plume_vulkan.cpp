@@ -844,9 +844,9 @@ namespace plume {
         return (flags & RenderTextureFlag::DEPTH_TARGET) != 0 ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     }
 
-    static VkImageAspectFlags toAspectFlags(const RenderFormat format, const RenderTextureFlags flags) {
+    static VkImageAspectFlags toAspectFlags(const VkFormat format, const RenderTextureFlags flags) {
         VkImageAspectFlags aspect = toViewAspectFlags(flags);
-        if ((flags & RenderTextureFlag::DEPTH_TARGET) != 0 && RenderFormatIsStencil(format)) {
+        if ((flags & RenderTextureFlag::DEPTH_TARGET) != 0 && vkFormatHasStencil(format)) {
             aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
         }
         return aspect;
@@ -1118,7 +1118,7 @@ namespace plume {
         VkImageCreateInfo imageInfo = {};
         imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         imageInfo.imageType = toImageType(desc.dimension);
-        imageInfo.format = toVk(desc.format);
+        imageInfo.format = device->resolveFormat(desc.format);
         imageInfo.extent.width = uint32_t(desc.width);
         imageInfo.extent.height = desc.height;
         imageInfo.extent.depth = desc.depth;
@@ -1217,7 +1217,7 @@ namespace plume {
 
     // VulkanTextureView
 
-    VulkanTextureView::VulkanTextureView(const VulkanTexture *texture, const RenderTextureViewDesc &desc) {
+    VulkanTextureView::VulkanTextureView(const VulkanTexture *texture, const RenderTextureViewDesc &desc, bool includeStencilAspect) {
         assert(texture != nullptr);
         assert(desc.mipSlice < texture->desc.mipLevels);
         assert(desc.arrayIndex < texture->desc.arraySize);
@@ -1232,12 +1232,15 @@ namespace plume {
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         viewInfo.image = texture->vk;
         viewInfo.viewType = toImageViewType(desc.dimension, arraySize);
-        viewInfo.format = toVk(desc.format);
+        viewInfo.format = texture->device->resolveFormat(desc.format);
         viewInfo.components.r = toVk(desc.componentMapping.r);
         viewInfo.components.g = toVk(desc.componentMapping.g);
         viewInfo.components.b = toVk(desc.componentMapping.b);
         viewInfo.components.a = toVk(desc.componentMapping.a);
         viewInfo.subresourceRange.aspectMask = toViewAspectFlags(texture->desc.flags);
+        if (includeStencilAspect && ((texture->desc.flags & RenderTextureFlag::DEPTH_TARGET) != 0) && vkFormatHasStencil(viewInfo.format)) {
+            viewInfo.subresourceRange.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
         viewInfo.subresourceRange.baseMipLevel = desc.mipSlice;
         viewInfo.subresourceRange.levelCount = mipLevels;
         viewInfo.subresourceRange.baseArrayLayer = desc.arrayIndex;
@@ -1798,7 +1801,7 @@ namespace plume {
             renderTargetFormats[i] = toVk(desc.renderTargetFormat[i]);
         }
 
-        renderPass = createRenderPass(device, renderTargetFormats.data(), desc.renderTargetCount, toVk(desc.depthTargetFormat), VkSampleCountFlagBits(desc.multisampling.sampleCount));
+        renderPass = createRenderPass(device, renderTargetFormats.data(), desc.renderTargetCount, device->resolveFormat(desc.depthTargetFormat), VkSampleCountFlagBits(desc.multisampling.sampleCount));
         if (renderPass == VK_NULL_HANDLE) {
             return;
         }
@@ -2697,6 +2700,7 @@ namespace plume {
             textures[i].desc.mipLevels = 1;
             textures[i].desc.arraySize = 1;
             textures[i].desc.flags = RenderTextureFlag::RENDER_TARGET;
+            textures[i].imageFormat = pickedSurfaceFormat.format;
             textures[i].fillSubresourceRange();
             textures[i].createImageView(pickedSurfaceFormat.format);
         }
@@ -2909,10 +2913,11 @@ namespace plume {
                 depthAttachmentViewDesc.format = depthAttachment->desc.format;
                 depthAttachmentViewDesc.dimension = RenderTextureDimensionToView(depthAttachment->desc.dimension);
             }
-            if (RenderFormatIsDepth(depthAttachmentViewDesc.format) && RenderFormatIsStencil(depthAttachmentViewDesc.format)) {
+            const VkFormat resolvedDepthFormat = device->resolveFormat(depthAttachmentViewDesc.format);
+            if (RenderFormatIsDepth(depthAttachmentViewDesc.format) && vkFormatHasStencil(resolvedDepthFormat)) {
                 // Base image view is configured for sampling depth. For framebuffer attachment,
                 // create a separate view configured for both depth and stencil.
-                depthAttachmentView = std::make_unique<VulkanTextureView>(depthAttachment, depthAttachmentViewDesc);
+                depthAttachmentView = std::make_unique<VulkanTextureView>(depthAttachment, depthAttachmentViewDesc, true);
                 depthAttachmentImageView = depthAttachmentView->vk;
             }
             assert((depthAttachment->desc.flags & RenderTextureFlag::DEPTH_TARGET) && "Depth attachment must be a depth target.");
@@ -2934,7 +2939,7 @@ namespace plume {
             // on-chip tile memory, leaving tile depth undefined/0 and discarding all depth-tested translucent geometry.
             const bool preferNoneForReadOnly = desc.depthAttachmentReadOnly && device->loadStoreOpNoneSupported;
             VkAttachmentDescription attachment = {};
-            attachment.format = toVk(depthAttachmentViewDesc.format);
+            attachment.format = resolvedDepthFormat;
             attachment.samples = VkSampleCountFlagBits(depthAttachment->desc.multisampling.sampleCount);
             attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             attachment.storeOp = preferNoneForReadOnly ? VK_ATTACHMENT_STORE_OP_NONE_EXT : VK_ATTACHMENT_STORE_OP_STORE;
@@ -3244,7 +3249,7 @@ namespace plume {
             imageMemoryBarrier.newLayout = toImageLayout(textureBarrier.layout);
             imageMemoryBarrier.subresourceRange.levelCount = interfaceTexture->desc.mipLevels;
             imageMemoryBarrier.subresourceRange.layerCount = interfaceTexture->desc.arraySize;
-            imageMemoryBarrier.subresourceRange.aspectMask = toAspectFlags(interfaceTexture->desc.format, interfaceTexture->desc.flags);
+            imageMemoryBarrier.subresourceRange.aspectMask = toAspectFlags(interfaceTexture->imageFormat, interfaceTexture->desc.flags);
             imageMemoryBarriers.emplace_back(imageMemoryBarrier);
             if ((texSrcStages == 0) && ((imageMemoryBarrier.oldLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) || !interfaceTexture->ownership)) {
                 // Swapchain image acquired via semaphore waiting at ALL_COMMANDS_BIT;
@@ -3661,7 +3666,7 @@ namespace plume {
             imageCopy.bufferOffset = dstLocation.placedFootprint.offset;
             imageCopy.bufferRowLength = ((dstLocation.placedFootprint.rowWidth + blockWidth - 1) / blockWidth) * blockWidth;
             imageCopy.bufferImageHeight = ((dstLocation.placedFootprint.height + blockWidth - 1) / blockWidth) * blockWidth;
-            imageCopy.imageSubresource.aspectMask = toAspectFlags(srcTexture->desc.format, srcTexture->desc.flags);
+            imageCopy.imageSubresource.aspectMask = toViewAspectFlags(srcTexture->desc.flags);
             imageCopy.imageSubresource.baseArrayLayer = srcLocation.subresource.arrayIndex;
             imageCopy.imageSubresource.layerCount = 1;
             imageCopy.imageSubresource.mipLevel = srcLocation.subresource.mipLevel;
@@ -3692,7 +3697,7 @@ namespace plume {
             imageCopy.bufferOffset = srcLocation.placedFootprint.offset;
             imageCopy.bufferRowLength = ((srcLocation.placedFootprint.rowWidth + blockWidth - 1) / blockWidth) * blockWidth;
             imageCopy.bufferImageHeight = ((srcLocation.placedFootprint.height + blockWidth - 1) / blockWidth) * blockWidth;
-            imageCopy.imageSubresource.aspectMask = toAspectFlags(dstTexture->desc.format, dstTexture->desc.flags);
+            imageCopy.imageSubresource.aspectMask = toViewAspectFlags(dstTexture->desc.flags);
             imageCopy.imageSubresource.baseArrayLayer = dstLocation.subresource.arrayIndex;
             imageCopy.imageSubresource.layerCount = 1;
             imageCopy.imageSubresource.mipLevel = dstLocation.subresource.mipLevel;
@@ -3706,11 +3711,11 @@ namespace plume {
         }
         else {
             VkImageCopy imageCopy = {};
-            imageCopy.srcSubresource.aspectMask = toAspectFlags(srcTexture->desc.format, srcTexture->desc.flags);
+            imageCopy.srcSubresource.aspectMask = toAspectFlags(srcTexture->imageFormat, srcTexture->desc.flags);
             imageCopy.srcSubresource.baseArrayLayer = srcLocation.subresource.arrayIndex;
             imageCopy.srcSubresource.layerCount = 1;
             imageCopy.srcSubresource.mipLevel = srcLocation.subresource.mipLevel;
-            imageCopy.dstSubresource.aspectMask = toAspectFlags(dstTexture->desc.format, dstTexture->desc.flags);
+            imageCopy.dstSubresource.aspectMask = toAspectFlags(dstTexture->imageFormat, dstTexture->desc.flags);
             imageCopy.dstSubresource.baseArrayLayer = dstLocation.subresource.arrayIndex;
             imageCopy.dstSubresource.layerCount = 1;
             imageCopy.dstSubresource.mipLevel = dstLocation.subresource.mipLevel;
@@ -3768,10 +3773,10 @@ namespace plume {
         VkImageLayout srcLayout = toImageLayout(src->textureLayout);
         VkImageLayout dstLayout = toImageLayout(dst->textureLayout);
         VkImageCopy imageCopy = {};
-        imageCopy.srcSubresource.aspectMask = toAspectFlags(src->desc.format, src->desc.flags);
+        imageCopy.srcSubresource.aspectMask = toAspectFlags(src->imageFormat, src->desc.flags);
         imageCopy.srcSubresource.baseArrayLayer = 0;
         imageCopy.srcSubresource.layerCount = 1;
-        imageCopy.dstSubresource.aspectMask = toAspectFlags(dst->desc.format, dst->desc.flags);
+        imageCopy.dstSubresource.aspectMask = toAspectFlags(dst->imageFormat, dst->desc.flags);
         imageCopy.dstSubresource.baseArrayLayer = 0;
         imageCopy.dstSubresource.layerCount = 1;
         imageCopy.extent.width = uint32_t(dst->desc.width);
@@ -3809,12 +3814,12 @@ namespace plume {
         VkImageLayout srcLayout = toImageLayout(src->textureLayout);
         VkImageLayout dstLayout = toImageLayout(dst->textureLayout);
         VkImageResolve imageResolve = {};
-        imageResolve.srcSubresource.aspectMask = toAspectFlags(src->desc.format, src->desc.flags);
+        imageResolve.srcSubresource.aspectMask = toAspectFlags(src->imageFormat, src->desc.flags);
         imageResolve.srcSubresource.baseArrayLayer = 0;
         imageResolve.srcSubresource.layerCount = 1;
         imageResolve.dstOffset.x = dstX;
         imageResolve.dstOffset.y = dstY;
-        imageResolve.dstSubresource.aspectMask = toAspectFlags(dst->desc.format, dst->desc.flags);
+        imageResolve.dstSubresource.aspectMask = toAspectFlags(dst->imageFormat, dst->desc.flags);
         imageResolve.dstSubresource.baseArrayLayer = 0;
         imageResolve.dstSubresource.layerCount = 1;
         imageResolve.extent.depth = dst->desc.depth;
@@ -4709,6 +4714,28 @@ namespace plume {
         // Fill description.
         description.dedicatedVideoMemory = memoryHeapSize;
 
+        // Check D32_SFLOAT depth attachment + sampled image support; fall back on older mobile GPUs
+        // (e.g. some PowerVR / early Mali / Adreno) that only support 24-bit or 16-bit depth.
+        {
+            const VkFormatFeatureFlags requiredDepthFeatures =
+                VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+            const VkFormat depthCandidates[] = {
+                VK_FORMAT_D32_SFLOAT,
+                VK_FORMAT_X8_D24_UNORM_PACK32,
+                VK_FORMAT_D24_UNORM_S8_UINT,
+                VK_FORMAT_D16_UNORM
+            };
+            for (VkFormat candidate : depthCandidates) {
+                VkFormatProperties depthProps = {};
+                vkGetPhysicalDeviceFormatProperties(physicalDevice, candidate, &depthProps);
+                if ((depthProps.optimalTilingFeatures & requiredDepthFeatures) == requiredDepthFeatures) {
+                    depth32Format = candidate;
+                    break;
+                }
+            }
+        }
+
         // Check HDR color attachment support (R16G16B16A16_UNORM is optional on mobile GPUs).
         VkFormatProperties hdrFormatProps = {};
         vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_R16G16B16A16_UNORM, &hdrFormatProps);
@@ -4842,6 +4869,14 @@ namespace plume {
         if (!nullDescriptorSupported) {
             nullBuffer = createBuffer(RenderBufferDesc::DefaultBuffer(16, RenderBufferFlag::VERTEX));
         }
+    }
+
+    VkFormat VulkanDevice::resolveFormat(RenderFormat format) const {
+        if (format == RenderFormat::D32_FLOAT) {
+            return depth32Format;
+        }
+
+        return toVk(format);
     }
 
     VulkanDevice::~VulkanDevice() {
