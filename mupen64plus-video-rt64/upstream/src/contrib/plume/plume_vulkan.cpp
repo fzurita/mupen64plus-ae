@@ -4445,6 +4445,10 @@ namespace plume {
 
         nullDescriptorSupported = robustnessFeatures.nullDescriptor;
         if (nullDescriptorSupported) {
+            // Only request nullDescriptor; keep robustBufferAccess2/robustImageAccess2 off
+            // so mobile shader compilers do not inject per-access bounds checks.
+            robustnessFeatures.robustBufferAccess2 = VK_FALSE;
+            robustnessFeatures.robustImageAccess2 = VK_FALSE;
             robustnessFeatures.pNext = createDeviceChain;
             createDeviceChain = &robustnessFeatures;
         }
