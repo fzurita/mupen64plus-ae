@@ -3442,12 +3442,24 @@ namespace plume {
     }
 
     void VulkanCommandList::setScissors(const RenderRect *scissorRects, uint32_t count) {
+        if ((scissorRects == nullptr) || (count == 0)) {
+            return;
+        }
+
+        auto clampScissorRect = [](const RenderRect &rect) -> VkRect2D {
+            const int32_t left = std::max<int32_t>(0, rect.left);
+            const int32_t top = std::max<int32_t>(0, rect.top);
+            const uint32_t width = (rect.right > left) ? uint32_t(rect.right - left) : 0U;
+            const uint32_t height = (rect.bottom > top) ? uint32_t(rect.bottom - top) : 0U;
+            return VkRect2D{ VkOffset2D{ left, top }, VkExtent2D{ width, height } };
+        };
+
         if (count > 1) {
             thread_local std::vector<VkRect2D> scissorVector;
             scissorVector.clear();
 
             for (uint32_t i = 0; i < count; i++) {
-                scissorVector.emplace_back(VkRect2D{ VkOffset2D{ scissorRects[i].left, scissorRects[i].top }, VkExtent2D{ uint32_t(scissorRects[i].right - scissorRects[i].left), uint32_t(scissorRects[i].bottom - scissorRects[i].top) } });
+                scissorVector.emplace_back(clampScissorRect(scissorRects[i]));
             }
 
             if (!scissorVector.empty()) {
@@ -3456,7 +3468,7 @@ namespace plume {
         }
         else {
             // Single element fast path.
-            VkRect2D scissor = VkRect2D{ VkOffset2D{ scissorRects[0].left, scissorRects[0].top }, VkExtent2D{ uint32_t(scissorRects[0].right - scissorRects[0].left), uint32_t(scissorRects[0].bottom - scissorRects[0].top) } };
+            VkRect2D scissor = clampScissorRect(scissorRects[0]);
             vkCmdSetScissor(vk, 0, 1, &scissor);
         }
     }
@@ -3480,13 +3492,27 @@ namespace plume {
     static void clearCommonRectVector(uint32_t width, uint32_t height, const RenderRect *clearRects, uint32_t clearRectsCount, std::vector<VkClearRect> &rectVector) {
         rectVector.clear();
 
+        if ((width == 0) || (height == 0)) {
+            return;
+        }
+
         if (clearRectsCount > 0) {
+            const int32_t fbW = int32_t(width);
+            const int32_t fbH = int32_t(height);
             for (uint32_t i = 0; i < clearRectsCount; i++) {
+                const int32_t left = std::clamp(clearRects[i].left, 0, fbW);
+                const int32_t top = std::clamp(clearRects[i].top, 0, fbH);
+                const int32_t right = std::clamp(clearRects[i].right, left, fbW);
+                const int32_t bottom = std::clamp(clearRects[i].bottom, top, fbH);
+                if ((right <= left) || (bottom <= top)) {
+                    continue;
+                }
+
                 VkClearRect clearRect;
-                clearRect.rect.offset.x = clearRects[i].left;
-                clearRect.rect.offset.y = clearRects[i].top;
-                clearRect.rect.extent.width = clearRects[i].right - clearRects[i].left;
-                clearRect.rect.extent.height = clearRects[i].bottom - clearRects[i].top;
+                clearRect.rect.offset.x = left;
+                clearRect.rect.offset.y = top;
+                clearRect.rect.extent.width = uint32_t(right - left);
+                clearRect.rect.extent.height = uint32_t(bottom - top);
                 clearRect.baseArrayLayer = 0;
                 clearRect.layerCount = 1;
                 rectVector.emplace_back(clearRect);
@@ -3509,10 +3535,13 @@ namespace plume {
         assert(attachmentIndex < targetFramebuffer->colorAttachments.size());
         assert((clearRectsCount == 0) || (clearRects != nullptr));
 
-        checkActiveRenderPass();
-
         thread_local std::vector<VkClearRect> rectVector;
         clearCommonRectVector(targetFramebuffer->getWidth(), targetFramebuffer->getHeight(), clearRects, clearRectsCount, rectVector);
+        if (rectVector.empty()) {
+            return;
+        }
+
+        checkActiveRenderPass();
 
         VkClearAttachment attachment = {};
         auto &rgba = attachment.clearValue.color.float32;
@@ -3529,10 +3558,17 @@ namespace plume {
         assert(targetFramebuffer != nullptr);
         assert((clearRectsCount == 0) || (clearRects != nullptr));
 
-        checkActiveRenderPass();
+        if (!clearDepth && !clearStencil) {
+            return;
+        }
 
         thread_local std::vector<VkClearRect> rectVector;
         clearCommonRectVector(targetFramebuffer->getWidth(), targetFramebuffer->getHeight(), clearRects, clearRectsCount, rectVector);
+        if (rectVector.empty()) {
+            return;
+        }
+
+        checkActiveRenderPass();
 
         VkClearAttachment attachment = {};
         attachment.clearValue.depthStencil.depth = depthValue;
