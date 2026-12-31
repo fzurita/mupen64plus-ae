@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <memory.h>
 #include <stdio.h>
 
@@ -28,17 +29,34 @@ namespace RT64 {
         return status.gammaEnable ? GammaCorrection : 1.0f;
     }
 
+    static bool vRegionCompatible(const VI::VRegion &a, const VI::VRegion &b, bool bothInterlaced) {
+        if (a.word == b.word) {
+            return true;
+        }
+        if (!bothInterlaced) {
+            return false;
+        }
+        const int spanA = int(a.vEnd) - int(a.vStart);
+        const int spanB = int(b.vEnd) - int(b.vStart);
+        const int startDiff = std::abs(int(a.vStart) - int(b.vStart));
+        const int endDiff = std::abs(int(a.vEnd) - int(b.vEnd));
+        // N64 interlaced field registers (OSViMode.fldRegs[0..1]) shift vStart/vEnd
+        // by a few half-lines (typically ±2) between even and odd fields while
+        // preserving the active scanline height.
+        return (std::abs(spanA - spanB) <= 2) && (startDiff <= 4) && (endDiff <= 4);
+    }
+
     bool VI::compatibleWith(const VI &vi) const {
+        const bool bothInterlaced = status.serrate && vi.status.serrate;
         return
             (width == vi.width) &&
             (hRegion.hStart == vi.hRegion.hStart) &&
             (hRegion.hEnd == vi.hRegion.hEnd) &&
-            (vRegion.vStart == vi.vRegion.vStart) &&
-            (vRegion.vEnd == vi.vRegion.vEnd) &&
+            vRegionCompatible(vRegion, vi.vRegion, bothInterlaced) &&
             (xTransform.xScale == vi.xTransform.xScale) &&
             (xTransform.xOffset == vi.xTransform.xOffset) &&
             (yTransform.yScale == vi.yTransform.yScale) &&
-            (yTransform.yOffset == vi.yTransform.yOffset);
+            (bothInterlaced || (yTransform.yOffset == vi.yTransform.yOffset));
     }
 
     bool VI::visible() const {
@@ -46,21 +64,22 @@ namespace RT64 {
     }
 
     bool VI::operator!=(const VI &rhs) const {
+        const bool bothInterlaced = status.serrate && rhs.status.serrate;
         return
             (status.word != rhs.status.word) ||
-            (origin != rhs.origin) ||
+            (fbAddress() != rhs.fbAddress()) ||
             (width != rhs.width) ||
-            (intr != rhs.intr) ||
-            (vCurrentLine != rhs.vCurrentLine) ||
+            (!bothInterlaced && (intr != rhs.intr)) ||
             (burst.word != rhs.burst.word) ||
             (vSync != rhs.vSync) ||
             (hSync.word != rhs.hSync.word) ||
             (leap.word != rhs.leap.word) ||
             (hRegion.word != rhs.hRegion.word) ||
-            (vRegion.word != rhs.vRegion.word) ||
-            (vBurst.word != rhs.vBurst.word) ||
+            !vRegionCompatible(vRegion, rhs.vRegion, bothInterlaced) ||
+            (!bothInterlaced && (vBurst.word != rhs.vBurst.word)) ||
             (xTransform.word != rhs.xTransform.word) ||
-            (yTransform.word != rhs.yTransform.word);
+            (yTransform.yScale != rhs.yTransform.yScale) ||
+            (!bothInterlaced && (yTransform.yOffset != rhs.yTransform.yOffset));
     }
 
     uint8_t VI::fbSiz() const {
@@ -151,10 +170,24 @@ namespace RT64 {
     }
 
     void VIHistory::pushVI(const VI &vi, uint32_t fbWidth) {
-        historyCursor = (historyCursor + 1) % history.size();
-        Present &entry = history[historyCursor];
-        entry.vi = vi;
-        entry.fbWidth = fbWidth;
+        // Maintain history in MRU order (index 0 = most recent) and deduplicate
+        // by logical framebuffer address + compatible VI configuration so repeated
+        // interlaced field toggles on the same buffer never evict alternate
+        // double/triple-buffer addresses from the 3-slot history.
+        const uint32_t fbAddr = vi.fbAddress();
+        size_t shiftEnd = history.size() - 1;
+        for (size_t i = 0; i < history.size(); i++) {
+            if ((history[i].vi.fbAddress() == fbAddr) && (history[i].fbWidth == fbWidth) && history[i].vi.compatibleWith(vi)) {
+                shiftEnd = i;
+                break;
+            }
+        }
+        for (size_t i = shiftEnd; i > 0; i--) {
+            history[i] = history[i - 1];
+        }
+        history[0].vi = vi;
+        history[0].fbWidth = fbWidth;
+        historyCursor = 0;
     }
 
     void VIHistory::pushFactor(uint32_t factor) {
