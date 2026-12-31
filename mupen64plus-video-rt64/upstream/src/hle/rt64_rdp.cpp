@@ -189,35 +189,62 @@ namespace RT64 {
     void RDP::checkImageOverlap(uint32_t addressStart, uint32_t addressEnd) {
         const int workloadCursor = state->ext.workloadQueue->writeCursor;
         Workload &workload = state->ext.workloadQueue->workloads[workloadCursor];
-        FramebufferPair &fbPair = workload.fbPairs[workload.currentFramebufferPairIndex()];
-        const FixedRect colorRect = fbPair.drawColorRect;
-        if (colorRect.isEmpty()) {
+        if (workload.fbPairCount <= workload.fbPairSubmitted) {
             return;
         }
-        
+
+        // If SetColorImage / SetDepthImage already switched away from the open
+        // framebuffer pair, submit it now before checkFramebufferOverlap queues
+        // a CreateTileCopy into state->drawFbOperations (otherwise the open pair
+        // would steal the CreateTileCopy into its own startFbOperations, copying
+        // pixels from BEFORE the pair rendered).
+        if (colorImage.changed || depthImage.changed) {
+            state->flush();
+            state->submitFramebufferPair(colorImage.changed ? FramebufferPair::FlushReason::ColorImageChanged : FramebufferPair::FlushReason::DepthImageChanged);
+            return;
+        }
+
+        FramebufferPair &fbPair = workload.fbPairs[workload.currentFramebufferPairIndex()];
+        const FixedRect colorRect = fbPair.drawColorRect;
         const uint32_t imageWidth = fbPair.colorImage.width;
-        const uint32_t colorRowStart = colorRect.top(false);
-        const uint32_t colorRowEnd = colorRect.bottom(true);
-        const uint32_t colorBpr = imageWidth << fbPair.colorImage.siz >> 1;
-        const uint32_t colorStart = fbPair.colorImage.address + colorRowStart * colorBpr;
-        const uint32_t colorEnd = colorStart + (colorRowEnd - colorRowStart) * colorBpr;
+        uint32_t colorStart = UINT32_MAX;
+        uint32_t colorEnd = 0;
+        if (!colorRect.isEmpty()) {
+            const uint32_t colorRowStart = colorRect.top(false);
+            const uint32_t colorRowEnd = colorRect.bottom(true);
+            const uint32_t colorBpr = imageWidth << fbPair.colorImage.siz >> 1;
+            colorStart = fbPair.colorImage.address + colorRowStart * colorBpr;
+            colorEnd = colorStart + (colorRowEnd - colorRowStart) * colorBpr;
+        }
+        if (Framebuffer *activeColorFb = state->framebufferManager.find(fbPair.colorImage.address)) {
+            if (activeColorFb->addressEnd > activeColorFb->addressStart) {
+                colorStart = std::min(colorStart, activeColorFb->addressStart);
+                colorEnd = std::max(colorEnd, activeColorFb->addressEnd);
+            }
+        }
         bool overlapDetected = false;
-        if ((addressStart < colorEnd) && (addressEnd > colorStart)) {
+        if ((colorEnd > colorStart) && (addressStart < colorEnd) && (addressEnd > colorStart)) {
             colorImage.changed = true;
             overlapDetected = true;
         }
-        else if (fbPair.depthWrite) {
+        else if (fbPair.depthWrite || fbPair.depthRead) {
             const FixedRect depthRect = fbPair.drawDepthRect;
-            if (depthRect.isEmpty()) {
-                return;
+            uint32_t depthStart = UINT32_MAX;
+            uint32_t depthEnd = 0;
+            if (!depthRect.isEmpty()) {
+                const uint32_t depthRowStart = depthRect.top(false);
+                const uint32_t depthRowEnd = depthRect.bottom(true);
+                const uint32_t depthBpr = imageWidth << G_IM_SIZ_16b >> 1;
+                depthStart = fbPair.depthImage.address + depthRowStart * depthBpr;
+                depthEnd = depthStart + (depthRowEnd - depthRowStart) * depthBpr;
             }
-
-            const uint32_t depthRowStart = depthRect.top(false);
-            const uint32_t depthRowEnd = depthRect.bottom(true);
-            const uint32_t depthBpr = imageWidth << G_IM_SIZ_16b >> 1;
-            const uint32_t depthStart = fbPair.depthImage.address + depthRowStart * depthBpr;
-            const uint32_t depthEnd = depthStart + (depthRowEnd - depthRowStart) * depthBpr;
-            if ((addressStart < depthEnd) && (addressEnd > depthStart)) {
+            if (Framebuffer *activeDepthFb = state->framebufferManager.find(fbPair.depthImage.address)) {
+                if (activeDepthFb->addressEnd > activeDepthFb->addressStart) {
+                    depthStart = std::min(depthStart, activeDepthFb->addressStart);
+                    depthEnd = std::max(depthEnd, activeDepthFb->addressEnd);
+                }
+            }
+            if ((depthEnd > depthStart) && (addressStart < depthEnd) && (addressEnd > depthStart)) {
                 depthImage.changed = true;
                 overlapDetected = true;
             }

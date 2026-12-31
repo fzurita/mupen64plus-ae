@@ -10,6 +10,9 @@
 #if defined(_WIN64)
 #   include <windows.h>
 #   include "utf8conv/utf8conv.h"
+#elif defined(__ANDROID__)
+#   include <pthread.h>
+#   include <sys/resource.h>
 #elif defined(__linux__)
 #   include <pthread.h>
 #endif
@@ -55,6 +58,35 @@ namespace RT64 {
     void Thread::setCurrentThreadPriority(Priority priority) {
 #   if defined(_WIN32)
         SetThreadPriority(GetCurrentThread(), toWindowsPriority(priority));
+#   elif defined(__ANDROID__)
+        // Android/Bionic implements per-thread nice values via setpriority(PRIO_PROCESS, 0, nice)
+        // (the same mechanism used by android.os.Process.setThreadPriority). Setting nice values
+        // signals the EAS big.LITTLE scheduler to keep render threads off throttled LITTLE cores
+        // and keep background shader compiler threads from competing with emulation/rendering.
+        int niceVal = 0;
+        switch (priority) {
+        case Priority::Idle:
+            niceVal = 10;
+            break;
+        case Priority::Lowest:
+            niceVal = 6;
+            break;
+        case Priority::Low:
+            niceVal = 2;
+            break;
+        case Priority::Normal:
+            niceVal = 0;
+            break;
+        case Priority::High:
+            niceVal = -4;
+            break;
+        case Priority::Highest:
+            niceVal = -8;
+            break;
+        default:
+            break;
+        }
+        setpriority(PRIO_PROCESS, 0, niceVal);
 #   elif defined(__linux__) || defined(__APPLE__)
         // On Linux, thread priorities can't be changed under the default scheduler policy (SCHED_OTHER) and the other policies
         // that are available without root privileges are lower priority. Instead you can set the thread's "nice" value, which ranges

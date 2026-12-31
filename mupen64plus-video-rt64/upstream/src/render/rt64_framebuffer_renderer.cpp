@@ -1242,7 +1242,7 @@ namespace RT64 {
         }
     }
 
-    void FramebufferRenderer::recordFramebuffer(RenderWorker *worker, uint32_t framebufferIndex) {
+    void FramebufferRenderer::recordFramebuffer(RenderWorker *worker, uint32_t framebufferIndex, bool clearColorOnBegin, bool clearDepthOnBegin) {
         // Submit all transition barriers first.
         thread_local std::vector<RenderTextureBarrier> startBarriers;
         startBarriers.clear();
@@ -1264,6 +1264,14 @@ namespace RT64 {
 
         bool depthState = false;
         worker->commandList->setFramebuffer(targetDrawCall.fbStorage->colorDepthWrite.get());
+        if (clearColorOnBegin && (colorTarget != nullptr)) {
+            worker->commandList->clearColor();
+            colorTarget->markForResolve();
+        }
+        if (clearDepthOnBegin && (depthTarget != nullptr)) {
+            worker->commandList->clearDepth();
+            depthTarget->markForResolve();
+        }
         for (const auto &pair : targetDrawCall.sceneIndices) {
 #       if RT_ENABLED
             if (pair.second) {
@@ -1472,7 +1480,10 @@ namespace RT64 {
         framebuffer.viewport = RenderViewport(0.0f, 0.0f, wideWidth, commonHeight);
         
         const interop::float2 halfViewportSize = { framebuffer.viewport.width / 2.0f, framebuffer.viewport.height / 2.0f };
-        const interop::float2 halfPixelOffset = { 1.0f / framebuffer.viewport.width, -1.0f / framebuffer.viewport.height };
+        // Keep the pixel-center bias at +0.375px (6/16 px) rather than +0.5px
+        // (8/16 px) so 4-bit subpixel snapping on mobile GPUs (e.g. Mali-G710)
+        // never quantizes full-screen rect edges to 0.5000px and leaves row 0 / col 0 uncovered.
+        const interop::float2 halfPixelOffset = { 0.75f / framebuffer.viewport.width, -0.75f / framebuffer.viewport.height };
         const float middleViewport = (wideWidth / 2.0f) - (originalWidth / 2.0f);
         const float extOriginPercentage = p.extAspectPercentage;
         uint32_t vertexTestZFaceIndicesStart = 0;
@@ -1507,7 +1518,11 @@ namespace RT64 {
             
             auto &triangles = instanceDrawCall.triangles;
             triangles.screenScale = { 1.0f, 1.0f };
-            triangles.screenOffset = halfPixelOffset;
+            // Do not shift triangle projections by halfPixelOffset: shifting 3D/ortho
+            // vertices down-right pushes near-edge fullscreen quads (e.g. fade overlays
+            // whose projected top/left edge is slightly > 0) past pixel center 0.5,
+            // leaving row 0 and col 0 uncovered while bottom/right stay covered.
+            triangles.screenOffset = { 0.0f, 0.0f };
 
             float projInvRatioScale = 1.0f / aspectRatioScale;
             const int16_t *viewportClipRatios = &drawData.viewportClipRatios[proj.transformsIndex * 4];
@@ -1529,7 +1544,7 @@ namespace RT64 {
 
                     if (viewportOrigin < G_EX_ORIGIN_NONE) {
                         const float centerOffset = ((middleViewport * viewportOrigin) / G_EX_ORIGIN_CENTER) * extOriginPercentage + middleViewport * (1.0f - extOriginPercentage);
-                        triangles.screenOffset.x = halfPixelOffset.x + ((centerOffset - middleViewport) / halfViewportSize.x);
+                        triangles.screenOffset.x = (centerOffset - middleViewport) / halfViewportSize.x;
                     }
                 }
 
@@ -1646,7 +1661,7 @@ namespace RT64 {
                             triangles.pipeline = rasterShaderUber->getPipeline(
                                 !copyMode && call.shaderDesc.otherMode.zCmp() && (call.shaderDesc.otherMode.zMode() != ZMODE_DEC),
                                 !copyMode && call.shaderDesc.otherMode.zUpd(),
-                                (call.shaderDesc.otherMode.cvgDst() == CVG_DST_WRAP) || (call.shaderDesc.otherMode.cvgDst() == CVG_DST_SAVE));
+                                !copyMode && ((call.shaderDesc.otherMode.cvgDst() == CVG_DST_WRAP) || (call.shaderDesc.otherMode.cvgDst() == CVG_DST_SAVE)));
                         }
                         
                         triangles.faceCount = call.callDesc.triangleCount;
@@ -1685,9 +1700,11 @@ namespace RT64 {
                             const uint32_t rectCycleType = call.shaderDesc.otherMode.cycleType();
                             const bool subpixelRect = (rectCycleType != G_CYC_FILL) && (rectCycleType != G_CYC_COPY);
                             RenderViewport viewportRect = convertViewportRect(call.callDesc.rect, p.resolutionScale, p.fbWidth, invRatioScale, extOriginPercentage, horizontalMisalignment, call.callDesc.rectLeftOrigin, call.callDesc.rectRightOrigin, subpixelRect);
+                            const bool rectUsesTexture = call.shaderDesc.flags.usesTexture0 || call.shaderDesc.flags.usesTexture1;
+                            const interop::float2 rectOffset = rectUsesTexture ? halfPixelOffset : interop::float2{ 0.0f, 0.0f };
                             triangles.screenScale = { viewportRect.width / framebuffer.viewport.width, viewportRect.height / framebuffer.viewport.height };
-                            triangles.screenOffset.x = halfPixelOffset.x + ((viewportRect.x + viewportRect.width / 2.0f) - halfViewportSize.x) / halfViewportSize.x;
-                            triangles.screenOffset.y = halfPixelOffset.y + (halfViewportSize.y - (viewportRect.y + viewportRect.height / 2.0f)) / halfViewportSize.y;
+                            triangles.screenOffset.x = rectOffset.x + ((viewportRect.x + viewportRect.width / 2.0f) - halfViewportSize.x) / halfViewportSize.x;
+                            triangles.screenOffset.y = rectOffset.y + (halfViewportSize.y - (viewportRect.y + viewportRect.height / 2.0f)) / halfViewportSize.y;
 
                             if (p.postBlendNoise) {
                                 // Indicate if post blend dither noise should be applied.

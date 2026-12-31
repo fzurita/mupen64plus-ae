@@ -584,9 +584,15 @@ EXPORT void CALL ShowCFB(void) {
 }
 
 EXPORT void CALL ViStatusChanged(void) {
+    if (g_romOpen && g_app != nullptr) {
+        g_app->onViChanged();
+    }
 }
 
 EXPORT void CALL ViWidthChanged(void) {
+    if (g_romOpen && g_app != nullptr) {
+        g_app->onViChanged();
+    }
 }
 
 EXPORT void CALL MoveScreen(int xpos, int ypos) {
@@ -649,6 +655,12 @@ EXPORT void CALL FBGetFrameBufferInfo(void *pinfo) {
     }
     else {
         memset(pinfo, 0, sizeof(FrameBufferInfo) * 6u);
+    }
+}
+
+EXPORT void CALL FBSyncToRDRAM(void) {
+    if (g_romOpen && g_app != nullptr) {
+        g_app->syncAllDirtyFramebuffersToRDRAM();
     }
 }
 

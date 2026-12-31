@@ -3,6 +3,7 @@
 //
 
 #include "rt64_application.h"
+#include "xxHash/xxh3.h"
 #include "rhi/rt64_render_hooks.h"
 
 #include <cinttypes>
@@ -663,18 +664,20 @@ namespace RT64 {
 
         memset(entries, 0, sizeof(FBInfoEntry) * maxEntries);
         state->fbInfoActive = true;
-        fbInfoReadAddrs.clear();
 
         struct Candidate {
             uint32_t addr;
+            uint32_t end;
             uint32_t size;
             uint32_t width;
             uint32_t height;
             uint64_t timestamp;
         };
 
-        thread_local std::vector<Candidate> candidates;
-        candidates.clear();
+        thread_local std::vector<Candidate> allCandidates;
+        thread_local std::vector<Candidate> mergedCandidates;
+        allCandidates.clear();
+        mergedCandidates.clear();
 
         for (const auto &kv : state->framebufferManager.framebuffers) {
             const Framebuffer &fb = kv.second;
@@ -684,9 +687,29 @@ namespace RT64 {
                 continue;
             }
 
+            // Only protect framebuffers actively rendered by the GPU in recent
+            // workloads (retires old scene buffers immediately when repurposed as
+            // heap/stack/overlays). Depth and auxiliary buffers only need
+            // protection while GPU-dirty (waiting for CPU readback).
+            if ((fb.fbInfoLastWorkloadId == 0) || ((fb.fbInfoLastWorkloadId + 4ull) < state->workloadCounter)) {
+                continue;
+            }
+
             const uint32_t bytesPerPixel = 1u << (fb.siz - 1u);
-            candidates.push_back(Candidate{
+            const uint64_t byteSize64 = uint64_t(fb.width) * uint64_t(fb.height) * uint64_t(bytesPerPixel);
+            if ((byteSize64 == 0) || (uint64_t(fb.addressStart) + byteSize64 > 0x800000ull)) {
+                continue;
+            }
+
+            const uint32_t byteSize = uint32_t(byteSize64);
+            const bool isAux = (fb.width < 256) || (byteSize < 4096u);
+            if (((fb.lastWriteType == Framebuffer::Type::Depth) || isAux) && !fb.fbInfoGpuDirty) {
+                continue;
+            }
+
+            allCandidates.push_back(Candidate{
                 fb.addressStart,
+                fb.addressStart + byteSize,
                 bytesPerPixel,
                 fb.width,
                 fb.height,
@@ -694,16 +717,56 @@ namespace RT64 {
             });
         }
 
-        std::sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
+        // Coalesce overlapping, same-4KB-page, or contiguous/adjacent framebuffers
+        // (e.g. Pokemon Snap's 8x8 camera-detection buffers on one 4KB page, or
+        // its 38 contiguous 64x48/64x24 photo-scoring Z-buffers spanning 0x27000
+        // bytes) into merged FBInfo ranges so they never overflow the 6-entry
+        // Mupen64Plus FBInfo table.
+        if (!allCandidates.empty()) {
+            std::sort(allCandidates.begin(), allCandidates.end(), [](const Candidate &a, const Candidate &b) {
+                return a.addr < b.addr;
+            });
+
+            Candidate group = allCandidates[0];
+            bool groupMerged = false;
+            auto emitGroup = [&]() {
+                if (groupMerged) {
+                    group.size = 1u;
+                    group.width = group.end - group.addr;
+                    group.height = 1u;
+                }
+                mergedCandidates.push_back(group);
+            };
+
+            for (size_t i = 1; i < allCandidates.size(); i++) {
+                const Candidate &next = allCandidates[i];
+                const bool overlaps = (next.addr <= group.end);
+                const bool samePage = ((group.end - 1u) >> 12) == (next.addr >> 12);
+                const bool adjacent = (next.addr <= (group.end + 256u));
+                if (overlaps || samePage || adjacent) {
+                    group.end = std::max(group.end, next.end);
+                    group.timestamp = std::max(group.timestamp, next.timestamp);
+                    groupMerged = true;
+                }
+                else {
+                    emitGroup();
+                    group = next;
+                    groupMerged = false;
+                }
+            }
+            emitGroup();
+        }
+
+        std::sort(mergedCandidates.begin(), mergedCandidates.end(), [](const Candidate &a, const Candidate &b) {
             return a.timestamp > b.timestamp;
         });
 
-        const uint32_t count = std::min<uint32_t>(uint32_t(candidates.size()), maxEntries);
+        const uint32_t count = std::min<uint32_t>(uint32_t(mergedCandidates.size()), maxEntries);
         for (uint32_t i = 0; i < count; i++) {
-            entries[i].addr = candidates[i].addr;
-            entries[i].size = candidates[i].size;
-            entries[i].width = candidates[i].width;
-            entries[i].height = candidates[i].height;
+            entries[i].addr = mergedCandidates[i].addr;
+            entries[i].size = mergedCandidates[i].size;
+            entries[i].width = mergedCandidates[i].width;
+            entries[i].height = mergedCandidates[i].height;
         }
 
         return count;
@@ -716,94 +779,179 @@ namespace RT64 {
         }
 
         const uint32_t phys = addr & 0x1FFFFFFFu;
-        Framebuffer *matchedFb = nullptr;
+        const uint32_t pageStart = phys & ~0xFFFu;
+        const uint32_t pageEnd = pageStart + 0x1000u;
+
+        // mupen64plus-core clears dirty_page[phys >> 12] for the entire 4KB page
+        // right after FBRead returns. Sync every active GPU-dirty framebuffer that
+        // overlaps this 4KB page in a single batched GPU execution so multiple
+        // sub-page auxiliary buffers on the same page (e.g. Pokemon Snap's 8x8
+        // detection targets) are never left stale.
+        struct PendingRead {
+            Framebuffer *fb;
+            uint8_t writeFmt;
+            uint32_t readRows;
+            RenderTarget *target;
+        };
+
+        thread_local std::vector<PendingRead> pendingReads;
+        pendingReads.clear();
+
         for (auto &kv : state->framebufferManager.framebuffers) {
             Framebuffer &fb = kv.second;
-            if ((fb.addressStart != 0) && (fb.width > 0) && (fb.height > 0) &&
-                (fb.lastWriteType != Framebuffer::Type::None) &&
-                (phys >= fb.addressStart) && (phys < fb.addressEnd)) {
-                matchedFb = &fb;
-                break;
+            if ((fb.addressStart == 0) || (fb.width == 0) || (fb.height == 0) ||
+                (fb.lastWriteType == Framebuffer::Type::None)) {
+                continue;
             }
+
+            if ((fb.fbInfoLastWorkloadId == 0) || ((fb.fbInfoLastWorkloadId + 4ull) < state->workloadCounter)) {
+                continue;
+            }
+
+            // Never overwrite RDRAM from the GPU if the GPU hasn't rendered to this buffer
+            // since the last CPU readback or write (e.g. a game repurposed a retired depth/color
+            // buffer as heap/stack/overlay memory on a scene transition, as Pokemon Snap does on
+            // "New Game"). Note: State::flush() sets fbInfoGpuDirty = true and clears
+            // fbInfoWriteCount after each GPU draw, so pre-draw bzero() + GPU render + CPU read
+            // (e.g. Pokemon Snap photo scoring passes) still syncs cleanly.
+            if (!fb.fbInfoGpuDirty || (fb.fbInfoWriteCount > 0)) {
+                continue;
+            }
+
+            const uint32_t rowBytes = fb.imageRowBytes(fb.width);
+            if (rowBytes == 0) {
+                continue;
+            }
+
+            // If another recent active framebuffer starts strictly inside this
+            // framebuffer's address range (e.g. Pokemon Snap clears 13 contiguous
+            // 64x48 Z-buffers in one 64x624 FillRect on score_CurrentZBuffer and
+            // then binds child score_PokemonZBuffer[i] at +0x1800), clamp the
+            // parent readback height so it never clobbers its child buffers.
+            uint32_t readRows = fb.height;
+            for (const auto &otherKv : state->framebufferManager.framebuffers) {
+                const Framebuffer &other = otherKv.second;
+                if ((&other == &fb) || (other.lastWriteType == Framebuffer::Type::None) ||
+                    (other.fbInfoLastWorkloadId == 0) ||
+                    ((other.fbInfoLastWorkloadId + 4ull) < state->workloadCounter)) {
+                    continue;
+                }
+                if ((other.addressStart > fb.addressStart) && (other.addressStart < fb.addressEnd)) {
+                    const uint32_t maxRows = (other.addressStart - fb.addressStart) / rowBytes;
+                    if (maxRows < readRows) {
+                        readRows = maxRows;
+                    }
+                }
+            }
+            if (readRows == 0) {
+                continue;
+            }
+
+            const uint64_t fbBytes = uint64_t(rowBytes) * uint64_t(readRows);
+            const uint32_t clampedEnd = uint32_t(std::min<uint64_t>(uint64_t(fb.addressStart) + fbBytes, 0x800000ull));
+            if ((fbBytes == 0) || (uint64_t(fb.addressStart) + fbBytes > 0x800000ull) ||
+                (fb.addressStart >= pageEnd) || (clampedEnd <= pageStart)) {
+                continue;
+            }
+
+            const uint8_t siz = fb.siz;
+            const bool isDepth = (fb.lastWriteType == Framebuffer::Type::Depth);
+            const uint8_t writeFmt = isDepth ? uint8_t(G_IM_FMT_DEPTH) : fb.lastWriteFmt;
+
+            // Only dispatch NativeTarget::copyToNative for formats implemented by fbWriteColor/fbWriteDepth.
+            bool supportedFormat = false;
+            if (isDepth) {
+                supportedFormat = (siz == G_IM_SIZ_16b);
+            }
+            else if (siz == G_IM_SIZ_16b) {
+                supportedFormat = (writeFmt == G_IM_FMT_RGBA);
+            }
+            else if (siz == G_IM_SIZ_32b) {
+                supportedFormat = (writeFmt == G_IM_FMT_RGBA);
+            }
+            else if (siz == G_IM_SIZ_8b) {
+                supportedFormat = (writeFmt == G_IM_FMT_CI) || (writeFmt == G_IM_FMT_I);
+            }
+
+            if (!supportedFormat) {
+                continue;
+            }
+
+            pendingReads.push_back(PendingRead{ &fb, writeFmt, readRows, nullptr });
         }
 
-        if (matchedFb == nullptr) {
+        if (pendingReads.empty()) {
             return;
         }
 
-        if (!fbInfoReadAddrs.insert(matchedFb->addressStart).second) {
-            return;
-        }
-
-        const uint8_t siz = matchedFb->siz;
-        const bool isDepth = (matchedFb->lastWriteType == Framebuffer::Type::Depth);
-        const uint8_t writeFmt = isDepth ? uint8_t(G_IM_FMT_DEPTH) : matchedFb->lastWriteFmt;
-
-        // Only dispatch NativeTarget::copyToNative for formats implemented by fbWriteColor/fbWriteDepth.
-        bool supportedFormat = false;
-        if (isDepth) {
-            supportedFormat = (siz == G_IM_SIZ_16b);
-        }
-        else if (siz == G_IM_SIZ_16b) {
-            supportedFormat = (writeFmt == G_IM_FMT_RGBA);
-        }
-        else if (siz == G_IM_SIZ_32b) {
-            supportedFormat = (writeFmt == G_IM_FMT_RGBA);
-        }
-        else if (siz == G_IM_SIZ_8b) {
-            supportedFormat = (writeFmt == G_IM_FMT_CI) || (writeFmt == G_IM_FMT_I);
-        }
-
-        if (!supportedFormat) {
-            return;
-        }
-
-        const uint64_t fbBytes = uint64_t(matchedFb->imageRowBytes(matchedFb->width)) * uint64_t(matchedFb->height);
-        if ((fbBytes == 0) || (uint64_t(matchedFb->addressStart) + fbBytes > 0x800000ull)) {
-            return;
-        }
+        // Write older buffers first so if two active buffers overlap, the newest wins.
+        std::sort(pendingReads.begin(), pendingReads.end(), [](const PendingRead &a, const PendingRead &b) {
+            return a.fb->lastWriteTimestamp < b.fb->lastWriteTimestamp;
+        });
 
         workloadQueue->waitForWorkloadId(state->workloadId);
         workloadQueue->waitForIdle();
 
         const std::scoped_lock workloadLock(sharedQueueResources->workloadMutex);
         RenderTargetManager &targetManager = sharedQueueResources->renderTargetManager;
-        RenderTarget *target = nullptr;
-        const RenderTargetKey key(matchedFb->addressStart, matchedFb->width, siz, matchedFb->lastWriteType);
-        const uint64_t keyHash = key.hash();
-        auto ovIt = targetManager.overrideMap.find(keyHash);
-        if ((ovIt != targetManager.overrideMap.end()) && (ovIt->second != nullptr) && !ovIt->second->isEmpty()) {
-            target = ovIt->second;
-        }
-        else {
-            auto it = targetManager.targetMap.find(keyHash);
-            if ((it != targetManager.targetMap.end()) && (it->second != nullptr) && !it->second->isEmpty()) {
-                target = it->second.get();
+        uint32_t validCount = 0;
+        for (PendingRead &pr : pendingReads) {
+            Framebuffer *fb = pr.fb;
+            RenderTarget *target = nullptr;
+            const RenderTargetKey key(fb->addressStart, fb->width, fb->siz, fb->lastWriteType);
+            const uint64_t keyHash = key.hash();
+            auto ovIt = targetManager.overrideMap.find(keyHash);
+            if ((ovIt != targetManager.overrideMap.end()) && (ovIt->second != nullptr) && !ovIt->second->isEmpty()) {
+                target = ovIt->second;
             }
             else {
-                for (const auto &kv : targetManager.targetMap) {
-                    RenderTarget *rt = kv.second.get();
-                    if ((rt != nullptr) && (rt->type == matchedFb->lastWriteType) &&
-                        (rt->addressForName == matchedFb->addressStart) && !rt->isEmpty()) {
-                        target = rt;
-                        break;
+                auto it = targetManager.targetMap.find(keyHash);
+                if ((it != targetManager.targetMap.end()) && (it->second != nullptr) && !it->second->isEmpty()) {
+                    target = it->second.get();
+                }
+                else {
+                    for (const auto &kv : targetManager.targetMap) {
+                        RenderTarget *rt = kv.second.get();
+                        if ((rt != nullptr) && (rt->type == fb->lastWriteType) &&
+                            (rt->addressForName == fb->addressStart) && !rt->isEmpty()) {
+                            target = rt;
+                            break;
+                        }
                     }
                 }
             }
+
+            if ((target != nullptr) && !target->isEmpty()) {
+                pr.target = target;
+                validCount++;
+            }
         }
 
-        if ((target == nullptr) || target->isEmpty()) {
+        if (validCount == 0) {
             return;
         }
 
-        matchedFb->nativeTarget.resetBufferHistory();
         {
             RenderWorkerExecution workerExecution(framebufferGraphicsWorker.get());
-            matchedFb->copyRenderTargetToNative(framebufferGraphicsWorker.get(), target, matchedFb->width, 0, matchedFb->height, writeFmt, 0, shaderLibrary.get());
+            for (const PendingRead &pr : pendingReads) {
+                if (pr.target == nullptr) {
+                    continue;
+                }
+                pr.fb->nativeTarget.resetBufferHistory();
+                pr.fb->copyRenderTargetToNative(framebufferGraphicsWorker.get(), pr.target, pr.fb->width, 0, pr.readRows, pr.writeFmt, 0, shaderLibrary.get());
+            }
         }
-        matchedFb->copyNativeToRAM(&state->RDRAM[matchedFb->addressStart], matchedFb->width, 0, matchedFb->height);
-        matchedFb->ijimIgnoreNextRamDiff = true;
-        matchedFb->ijimNativeSynced = true;
+
+        for (const PendingRead &pr : pendingReads) {
+            if (pr.target == nullptr) {
+                continue;
+            }
+            Framebuffer *fb = pr.fb;
+            fb->copyNativeToRAM(&state->RDRAM[fb->addressStart], fb->width, 0, pr.readRows);
+            fb->fbInfoGpuDirty = false;
+            fb->ijimIgnoreNextRamDiff = true;
+            fb->ijimNativeSynced = true;
+        }
     }
 
     void Application::onFBWrite(uint32_t addr, uint32_t size) {
@@ -812,13 +960,191 @@ namespace RT64 {
         }
 
         const uint32_t phys = addr & 0x1FFFFFFFu;
+        Framebuffer *matchedFb = nullptr;
         for (auto &kv : state->framebufferManager.framebuffers) {
             Framebuffer &fb = kv.second;
             if ((fb.addressStart != 0) && (phys >= fb.addressStart) && (phys < fb.addressEnd)) {
-                fb.markFBInfoWrite(phys, size);
-                fb.ijimIgnoreNextRamDiff = false;
-                state->rdramCheckPending = true;
-                break;
+                if ((matchedFb == nullptr) || (fb.lastWriteTimestamp > matchedFb->lastWriteTimestamp)) {
+                    matchedFb = &fb;
+                }
+            }
+        }
+        if (matchedFb != nullptr) {
+            matchedFb->fbInfoGpuDirty = false;
+            matchedFb->markFBInfoWrite(phys, size);
+            matchedFb->ijimIgnoreNextRamDiff = false;
+            state->rdramCheckPending = true;
+        }
+    }
+
+    void Application::onViChanged() {
+        if (state != nullptr) {
+            state->rdramCheckPending = true;
+        }
+    }
+
+    void Application::syncAllDirtyFramebuffersToRDRAM() {
+        if ((state == nullptr) || (state->RDRAM == nullptr) || (sharedQueueResources == nullptr) ||
+            (workloadQueue == nullptr) || (framebufferGraphicsWorker == nullptr) || (shaderLibrary == nullptr)) {
+            return;
+        }
+
+        struct PendingSync {
+            Framebuffer *fb;
+            uint8_t writeFmt;
+            uint32_t readRows;
+            RenderTarget *target;
+        };
+
+        std::vector<PendingSync> pendingSyncs;
+        for (auto &kv : state->framebufferManager.framebuffers) {
+            Framebuffer &fb = kv.second;
+            if ((fb.addressStart == 0) || (fb.width == 0) || (fb.height == 0) ||
+                (fb.lastWriteType == Framebuffer::Type::None) ||
+                !fb.fbInfoGpuDirty || (fb.fbInfoWriteCount > 0)) {
+                continue;
+            }
+
+            const bool isDepth = (fb.lastWriteType == Framebuffer::Type::Depth);
+            // Depth buffers from older scenes may have been repurposed as heap/stack;
+            // only flush recent depth buffers, while allowing older one-shot cached color
+            // buffers (e.g. Dr. Mario 64's stage background) as long as RDRAM wasn't repurposed.
+            if (isDepth && ((fb.fbInfoLastWorkloadId + 4ull) < state->workloadCounter)) {
+                continue;
+            }
+
+            const uint32_t rowBytes = fb.imageRowBytes(fb.width);
+            if (rowBytes == 0) {
+                continue;
+            }
+
+            // If RDRAM was already hashed and subsequently modified by CPU/DMA
+            // (repurposed memory), do not overwrite RDRAM with stale GPU pixels.
+            if ((fb.RAMHash != 0) && (fb.RAMBytes > 0) &&
+                (uint64_t(fb.addressStart) + uint64_t(fb.RAMBytes) <= 0x800000ull)) {
+                const uint64_t currentHash = XXH3_64bits(&state->RDRAM[fb.addressStart], fb.RAMBytes);
+                if (currentHash != fb.RAMHash) {
+                    continue;
+                }
+            }
+
+            uint32_t readRows = fb.height;
+            for (const auto &otherKv : state->framebufferManager.framebuffers) {
+                const Framebuffer &other = otherKv.second;
+                if ((&other == &fb) || (other.lastWriteType == Framebuffer::Type::None) ||
+                    (other.fbInfoLastWorkloadId == 0) ||
+                    (other.lastWriteTimestamp < fb.lastWriteTimestamp)) {
+                    continue;
+                }
+                if ((other.addressStart > fb.addressStart) && (other.addressStart < fb.addressEnd)) {
+                    const uint32_t maxRows = (other.addressStart - fb.addressStart) / rowBytes;
+                    if (maxRows < readRows) {
+                        readRows = maxRows;
+                    }
+                }
+            }
+            if (readRows == 0) {
+                continue;
+            }
+
+            const uint64_t fbBytes = uint64_t(rowBytes) * uint64_t(readRows);
+            if ((fbBytes == 0) || (uint64_t(fb.addressStart) + fbBytes > 0x800000ull)) {
+                continue;
+            }
+
+            const uint8_t siz = fb.siz;
+            const uint8_t writeFmt = isDepth ? uint8_t(G_IM_FMT_DEPTH) : fb.lastWriteFmt;
+            bool supportedFormat = false;
+            if (isDepth) {
+                supportedFormat = (siz == G_IM_SIZ_16b);
+            }
+            else if ((siz == G_IM_SIZ_16b) || (siz == G_IM_SIZ_32b)) {
+                supportedFormat = (writeFmt == G_IM_FMT_RGBA);
+            }
+            else if (siz == G_IM_SIZ_8b) {
+                supportedFormat = (writeFmt == G_IM_FMT_CI) || (writeFmt == G_IM_FMT_I);
+            }
+
+            if (!supportedFormat) {
+                continue;
+            }
+
+            pendingSyncs.push_back(PendingSync{ &fb, writeFmt, readRows, nullptr });
+        }
+
+        if (pendingSyncs.empty()) {
+            return;
+        }
+
+        // Write older buffers first so newer overlapping buffers win in RDRAM.
+        std::sort(pendingSyncs.begin(), pendingSyncs.end(), [](const PendingSync &a, const PendingSync &b) {
+            return a.fb->lastWriteTimestamp < b.fb->lastWriteTimestamp;
+        });
+
+        workloadQueue->waitForWorkloadId(state->workloadId);
+        workloadQueue->waitForIdle();
+
+        const std::scoped_lock workloadLock(sharedQueueResources->workloadMutex);
+        RenderTargetManager &targetManager = sharedQueueResources->renderTargetManager;
+        uint32_t validCount = 0;
+        for (PendingSync &ps : pendingSyncs) {
+            Framebuffer *fb = ps.fb;
+            RenderTarget *target = nullptr;
+            const RenderTargetKey key(fb->addressStart, fb->width, fb->siz, fb->lastWriteType);
+            const uint64_t keyHash = key.hash();
+            auto ovIt = targetManager.overrideMap.find(keyHash);
+            if ((ovIt != targetManager.overrideMap.end()) && (ovIt->second != nullptr) && !ovIt->second->isEmpty()) {
+                target = ovIt->second;
+            }
+            else {
+                auto it = targetManager.targetMap.find(keyHash);
+                if ((it != targetManager.targetMap.end()) && (it->second != nullptr) && !it->second->isEmpty()) {
+                    target = it->second.get();
+                }
+                else {
+                    for (const auto &kv : targetManager.targetMap) {
+                        RenderTarget *rt = kv.second.get();
+                        if ((rt != nullptr) && (rt->type == fb->lastWriteType) &&
+                            (rt->addressForName == fb->addressStart) && !rt->isEmpty()) {
+                            target = rt;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if ((target != nullptr) && !target->isEmpty()) {
+                ps.target = target;
+                validCount++;
+            }
+        }
+
+        if (validCount == 0) {
+            return;
+        }
+
+        {
+            RenderWorkerExecution workerExecution(framebufferGraphicsWorker.get());
+            for (const PendingSync &ps : pendingSyncs) {
+                if (ps.target == nullptr) {
+                    continue;
+                }
+                ps.fb->nativeTarget.resetBufferHistory();
+                ps.fb->copyRenderTargetToNative(framebufferGraphicsWorker.get(), ps.target, ps.fb->width, 0, ps.readRows, ps.writeFmt, 0, shaderLibrary.get());
+            }
+        }
+
+        for (const PendingSync &ps : pendingSyncs) {
+            if (ps.target == nullptr) {
+                continue;
+            }
+            Framebuffer *fb = ps.fb;
+            fb->copyNativeToRAM(&state->RDRAM[fb->addressStart], fb->width, 0, ps.readRows);
+            fb->fbInfoGpuDirty = false;
+            fb->ijimIgnoreNextRamDiff = true;
+            fb->ijimNativeSynced = true;
+            if ((fb->RAMBytes > 0) && (uint64_t(fb->addressStart) + uint64_t(fb->RAMBytes) <= 0x800000ull)) {
+                fb->RAMHash = XXH3_64bits(&state->RDRAM[fb->addressStart], fb->RAMBytes);
             }
         }
     }
@@ -1161,6 +1487,12 @@ namespace RT64 {
         state.reset();
         workloadQueue.reset();
         presentQueue.reset();
+
+        // Drain all in-flight GPU submissions and presents before destroying
+        // buffers, textures, swapchain images, or the Vulkan device.
+        if (device != nullptr) {
+            device->waitIdle();
+        }
 
         // Call the deinit hook if one was attached.
         RenderHookDeinit *deinitHook = GetRenderHookDeinit();

@@ -83,9 +83,21 @@ namespace RT64 {
         uint64_t fbInfoPixelStagingSize = 0;
         std::unique_ptr<RenderBuffer> fbInfoBoolStaging;
         uint64_t fbInfoBoolStagingSize = 0;
+        // True iff the GPU has rendered into this framebuffer since the last CPU
+        // readback (onFBRead) or CPU write (onFBWrite). Prevents onFBRead from
+        // clobbering repurposed RDRAM (e.g. Pokemon Snap reusing a retired depth
+        // buffer as heap/stack across scene transitions).
+        bool fbInfoGpuDirty = false;
+        uint64_t fbInfoLastWorkloadId = 0;
+        // CPU-side copy of the last synced RDRAM bytes (in host RDRAM layout)
+        // so State::checkRDRAM() can detect >=25% full-buffer discards (e.g.
+        // bzero / repurposed memory) on the CPU without a synchronous GPU diff stall.
+        std::vector<uint8_t> lastRAMSnapshot;
 
         Framebuffer();
         ~Framebuffer();
+        void updateRAMSnapshot(const uint8_t *ramBytes, uint32_t rowStart, uint32_t rowEnd, uint32_t rowWidth);
+        uint32_t countChangedPixelsCPU(const uint8_t *ramBytes, uint32_t rowCount) const;
         uint32_t imageRowBytes(uint32_t rowWidth) const;
         bool contains(uint32_t start, uint32_t end) const;
         bool overlaps(uint32_t start, uint32_t end) const;

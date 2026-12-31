@@ -49,6 +49,7 @@ namespace RT64 {
         if (fb.widthChanged || fb.sizChanged) {
             fb.maxHeight = height;
             fb.readHeight = 0;
+            fb.lastRAMSnapshot.clear();
             // [IJIM fbLifecycle fix] Width/siz repurpose lifecycle
             // invalidation (FBLIFECYCLE_FINDINGS R-FP1): this
             // address-keyed Framebuffer otherwise carries geometry-
@@ -919,6 +920,8 @@ namespace RT64 {
         // Make a new tile with a new Id.
         TileCopy &tileCopy = tileCopies[++newId];
         tileCopy.id = newId;
+        tileCopy.textureWidth = textureWidth;
+        tileCopy.textureHeight = textureHeight;
         tileCopy.usedWidth = width;
         tileCopy.usedHeight = height;
         tileCopy.usedTimestamp = usedTimestamp;
@@ -1216,8 +1219,31 @@ namespace RT64 {
 
         auto it = framebuffers.begin();
         while (it != framebuffers.end()) {
-            if ((&it->second != changedFb) && (it->second.overlaps(addressStart, addressEnd))) {
-                it->second.rdramChanged = true;
+            Framebuffer &other = it->second;
+            if ((&other != changedFb) && (other.overlaps(addressStart, addressEnd))) {
+                const uint32_t otherRowBytes = other.imageRowBytes(other.width);
+                if ((other.addressStart < changedFb->addressStart) && (otherRowBytes > 0)) {
+                    // A child/sub-region framebuffer wrote strictly past other's base
+                    // address (e.g. a multi-buffer FillRect cleared a contiguous slab,
+                    // then a child buffer renders into its own sub-slice). Clamp other
+                    // to the untouched prefix [other.addressStart, changedFb->addressStart)
+                    // instead of marking rdramChanged and wiping its untouched GPU
+                    // RenderTarget rows (and avoid depending on the child's topRow so
+                    // other's height stays stable across frames without RenderTarget resizes).
+                    const uint32_t clampedRows = (changedFb->addressStart - other.addressStart) / otherRowBytes;
+                    if (clampedRows > 0) {
+                        other.height = std::min(other.height, clampedRows);
+                        other.maxHeight = std::min(other.maxHeight, clampedRows);
+                        other.readHeight = std::min(other.readHeight, clampedRows);
+                        other.addressEnd = other.addressStart + otherRowBytes * other.height;
+                    }
+                    else {
+                        other.rdramChanged = true;
+                    }
+                }
+                else {
+                    other.rdramChanged = true;
+                }
             }
 
             it++;

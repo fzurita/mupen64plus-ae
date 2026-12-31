@@ -94,6 +94,7 @@ namespace RT64 {
         }
 
         uint32_t differentPixels = nativeTarget.copyFromRAM(worker, fbChange, width, rowCount, rowStart, siz, fmt, nativeSwappedRAM.data(), invalidateTargets, shaderLibrary);
+        updateRAMSnapshot(src, rowStart, rowStart + rowCount, width);
         return differentPixels;
     }
 
@@ -174,6 +175,8 @@ namespace RT64 {
             dstWords[0] = dstFirstWord;
         }
 
+        updateRAMSnapshot(dstBytes, dstRowStart, dstRowEnd, dstRowWidth);
+
 #   ifdef DUMP_RAW_RDRAM
         char path[1024];
         snprintf(path, sizeof(path), "dumps/FB_0x%X_W_%d_H_%d_SIZ_%d.rdram", addressStart, dstRowWidth, height, siz);
@@ -181,6 +184,59 @@ namespace RT64 {
         fwrite(dst, imageRowBytes(dstRowWidth) * dstRowEnd, 1, fp);
         fclose(fp);
 #   endif
+    }
+
+    void Framebuffer::updateRAMSnapshot(const uint8_t *ramBytes, uint32_t rowStart, uint32_t rowEnd, uint32_t rowWidth) {
+        if ((ramBytes == nullptr) || (rowEnd <= rowStart) || (rowWidth == 0) || (rowWidth != width)) {
+            return;
+        }
+        const uint32_t rowBytes = imageRowBytes(rowWidth);
+        if (rowBytes == 0) {
+            return;
+        }
+        const size_t offset = size_t(rowStart) * size_t(rowBytes);
+        const size_t copyBytes = size_t(rowEnd - rowStart) * size_t(rowBytes);
+        if (lastRAMSnapshot.size() < offset + copyBytes) {
+            lastRAMSnapshot.resize(offset + copyBytes, 0);
+        }
+        memcpy(lastRAMSnapshot.data() + offset, ramBytes, copyBytes);
+    }
+
+    uint32_t Framebuffer::countChangedPixelsCPU(const uint8_t *ramBytes, uint32_t rowCount) const {
+        if ((ramBytes == nullptr) || (width == 0) || (rowCount == 0)) {
+            return UINT32_MAX;
+        }
+        const uint32_t rowBytes = imageRowBytes(width);
+        const size_t totalBytes = size_t(rowBytes) * size_t(rowCount);
+        if ((totalBytes == 0) || (lastRAMSnapshot.size() < totalBytes)) {
+            return UINT32_MAX;
+        }
+        const uint8_t *snap = lastRAMSnapshot.data();
+        const uint32_t pixelCount = width * rowCount;
+        uint32_t diff = 0;
+        if (siz == G_IM_SIZ_16b) {
+            const uint16_t *a = reinterpret_cast<const uint16_t *>(ramBytes);
+            const uint16_t *b = reinterpret_cast<const uint16_t *>(snap);
+            for (uint32_t i = 0; i < pixelCount; i++) {
+                diff += (a[i] != b[i]) ? 1u : 0u;
+            }
+            return diff;
+        }
+        if (siz == G_IM_SIZ_32b) {
+            const uint32_t *a = reinterpret_cast<const uint32_t *>(ramBytes);
+            const uint32_t *b = reinterpret_cast<const uint32_t *>(snap);
+            for (uint32_t i = 0; i < pixelCount; i++) {
+                diff += (a[i] != b[i]) ? 1u : 0u;
+            }
+            return diff;
+        }
+        if (siz == G_IM_SIZ_8b) {
+            for (uint32_t i = 0; i < pixelCount; i++) {
+                diff += (ramBytes[i] != snap[i]) ? 1u : 0u;
+            }
+            return diff;
+        }
+        return UINT32_MAX;
     }
 
     void Framebuffer::clearChanged() {

@@ -438,9 +438,11 @@ namespace RT64 {
                     nativeColorHeight = fbPair.drawColorRect.bottom(true);
 
                     // When the target is much bigger than the reference height, we reduce the resolution scaling (but clamped to 1.0).
+                    // Skip for narrow auxiliary buffers (width < 256, e.g. Pokemon Snap's 64x624 multi-Z-buffer clear)
+                    // so the clear pass keeps the same resolutionScale as the 64x48 passes that render into it.
                     const uint32_t heightThreshold = (workload.viFbSize[1] > 0) ? ((workload.viFbSize[1] * 3) / 2) : 360;
                     uint32_t downsampleMultiplier = workloadConfig.downsampleMultiplier;
-                    if ((nativeColorHeight >= heightThreshold) && (fixedResScale[1] >= 2.0f)) {
+                    if ((nativeColorWidth >= 256) && (nativeColorHeight >= heightThreshold) && (fixedResScale[1] >= 2.0f)) {
                         fixedResScale = hlslpp::max(fixedResScale / 2.0f, hlslpp::float2(1.0f, 1.0f));
                         downsampleMultiplier = std::max(downsampleMultiplier / 2U, 1U);
                     }
@@ -829,6 +831,8 @@ namespace RT64 {
             }
 
             // Record all framebuffer pairs.
+            thread_local std::vector<RenderTexture *> endOfChunkShaderReadTextures;
+            endOfChunkShaderReadTextures.clear();
             uint32_t framebufferIndex = 0;
             for (uint32_t f = ijimChunkStart; f < ijimChunkEnd; f++) {
                 const FramebufferPair &fbPair = workload.fbPairs[f];
@@ -840,36 +844,107 @@ namespace RT64 {
                     const auto &colorImg = fbPair.colorImage;
                     const auto &depthImg = fbPair.depthImage;
                     bool colorFormatUpdated = false;
+                    bool deferClearColor = false;
+                    bool deferClearDepth = false;
                     if (colorFb != nullptr) {
+                        // Detect if the first draw unconditionally overwrites all pixels of
+                        // colorFb (0..width, 0..height), making a prior clear + RDRAM upload
+                        // completely redundant.
+                        bool fullColorOverwrite = false;
+                        if ((fbPair.projectionCount > 0) && (fbPair.projections[0].gameCallCount > 0)) {
+                            const Projection &proj0 = fbPair.projections[0];
+                            const GameCall &call0 = proj0.gameCalls[0];
+                            const FixedRect &r0 = call0.callDesc.rect;
+                            const FixedRect &s0 = call0.callDesc.scissorRect;
+                            const bool coversRect = (r0.left(false) <= 0) && (r0.top(false) <= 0) &&
+                                (r0.right(true) >= int32_t(colorFb->width)) && (r0.bottom(true) >= int32_t(colorFb->height));
+                            const bool coversScissor = (s0.left(false) <= 0) && (s0.top(false) <= 0) &&
+                                (s0.right(true) >= int32_t(colorFb->width)) && (s0.bottom(true) >= int32_t(colorFb->height));
+                            if (coversRect && coversScissor) {
+                                const uint32_t cyc = call0.callDesc.otherMode.cycleType();
+                                if (fbPair.fillRectOnly || (cyc == G_CYC_FILL)) {
+                                    fullColorOverwrite = true;
+                                }
+                                else if ((proj0.type == Projection::Type::Rectangle) && (cyc == G_CYC_COPY) &&
+                                    (call0.callDesc.otherMode.alphaCompare() == G_AC_NONE)) {
+                                    fullColorOverwrite = true;
+                                }
+                            }
+                        }
+
                         if (colorImg.formatChanged) {
                             colorFb->discardLastWrite();
                         }
                         else if (colorFb->isLastWriteDifferent(Framebuffer::Type::Color)) {
-                            RenderTargetKey otherColorTargetKey(colorFb->addressStart, colorFb->width, colorFb->siz, colorFb->lastWriteType);
-                            RenderTarget &otherColorTarget = targetManager.get(otherColorTargetKey);
-                            if (!otherColorTarget.isEmpty()) {
-                                const FixedRect &r = colorFb->lastWriteRect;
-                                colorTarget->copyFromTarget(ext.workloadGraphicsWorker, &otherColorTarget, r.left(false), r.top(false), r.width(false, true), r.height(false, true), ext.shaderLibrary);
+                            if (!fullColorOverwrite) {
+                                RenderTargetKey otherColorTargetKey(colorFb->addressStart, colorFb->width, colorFb->siz, colorFb->lastWriteType);
+                                RenderTarget &otherColorTarget = targetManager.get(otherColorTargetKey);
+                                if (!otherColorTarget.isEmpty()) {
+                                    const FixedRect &r = colorFb->lastWriteRect;
+                                    colorTarget->copyFromTarget(ext.workloadGraphicsWorker, &otherColorTarget, r.left(false), r.top(false), r.width(false, true), r.height(false, true), ext.shaderLibrary);
+                                    colorFb->discardLastWrite();
+                                    colorFormatUpdated = true;
+                                }
+                            }
+                            else {
                                 colorFb->discardLastWrite();
-                                colorFormatUpdated = true;
                             }
                         }
 
                         if (colorImg.formatChanged) {
-                            colorTarget->clearColorTarget(ext.workloadGraphicsWorker);
-                            colorFb->readHeight = 0;
+                            const bool targetMatchesFb = (colorTarget->width == targetWidth) && (colorTarget->height == targetHeight);
+                            if (fullColorOverwrite) {
+                                if (!targetMatchesFb) {
+                                    deferClearColor = true;
+                                }
+                                colorFb->readHeight = colorFb->height;
+                            }
+                            else {
+                                colorFb->readHeight = 0;
+                                uint32_t readRowCount = colorFb->height;
+                                bool skipUniformZeroColor = (readRowCount == 0);
+                                if (readRowCount > 0) {
+                                    const uint32_t rowBytes = colorFb->imageRowBytes(colorFb->width);
+                                    const uint32_t neededBytes = rowBytes * readRowCount;
+                                    const FramebufferStorage::Handle *storageHandle = workload.fbStorage.get(f, colorFb->addressStart);
+                                    if ((storageHandle != nullptr) && (neededBytes > 0) &&
+                                        (storageHandle->size >= neededBytes) && ((neededBytes & 3u) == 0)) {
+                                        const uint32_t *words = reinterpret_cast<const uint32_t *>(workload.fbStorage.getRDRAM(*storageHandle));
+                                        const uint32_t wordCount = neededBytes >> 2;
+                                        skipUniformZeroColor = true;
+                                        for (uint32_t wi = 0; wi < wordCount; wi++) {
+                                            if (words[wi] != 0u) {
+                                                skipUniformZeroColor = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (skipUniformZeroColor) {
+                                    // Fold the clear into recordFramebuffer's existing render pass.
+                                    deferClearColor = true;
+                                    colorFb->readHeight = colorFb->height;
+                                }
+                                else {
+                                    colorTarget->clearColorTarget(ext.workloadGraphicsWorker);
+                                }
+                            }
                         }
 
                         if (colorFb->height > colorFb->readHeight) {
-                            uint32_t readRowCount = colorFb->height - colorFb->readHeight;
-                            FramebufferChange *colorFbChange = colorFb->readChangeFromStorage(ext.workloadGraphicsWorker, workload.fbStorage, scratchFbChangePool,
-                                Framebuffer::Type::Color, colorImg.fmt, f, colorFb->readHeight, readRowCount, ext.shaderLibrary);
-
-                            if (colorFbChange != nullptr) {
-                                colorTarget->copyFromChanges(ext.workloadGraphicsWorker, *colorFbChange, colorFb->width, readRowCount, colorFb->readHeight, ext.shaderLibrary);
+                            if (fullColorOverwrite && (colorFb->readHeight == 0)) {
+                                colorFb->readHeight = colorFb->height;
                             }
+                            else {
+                                uint32_t readRowCount = colorFb->height - colorFb->readHeight;
+                                FramebufferChange *colorFbChange = colorFb->readChangeFromStorage(ext.workloadGraphicsWorker, workload.fbStorage, scratchFbChangePool,
+                                    Framebuffer::Type::Color, colorImg.fmt, f, colorFb->readHeight, readRowCount, ext.shaderLibrary);
 
-                            colorFb->readHeight = colorFb->height;
+                                if (colorFbChange != nullptr) {
+                                    colorTarget->copyFromChanges(ext.workloadGraphicsWorker, *colorFbChange, colorFb->width, readRowCount, colorFb->readHeight, ext.shaderLibrary);
+                                }
+                                colorFb->readHeight = colorFb->height;
+                            }
                         }
                     }
 
@@ -879,54 +954,96 @@ namespace RT64 {
                     if (depthFb != nullptr) {
                         depthFbTypeChanged = (depthFb->lastWriteType == Framebuffer::Type::Color);
 
+                        const bool fullDepthClearPair = fbPair.fastPaths.clearDepthOnly &&
+                            (fbPair.drawColorRect.left(false) <= 0) && (fbPair.drawColorRect.top(false) <= 0) &&
+                            (fbPair.drawColorRect.right(true) >= int32_t(depthFb->width)) &&
+                            (fbPair.drawColorRect.bottom(true) >= int32_t(depthFb->height)) &&
+                            (depthTarget->width == targetWidth) && (depthTarget->height == targetHeight);
+
                         bool imgFormatChanged = (colorFb == nullptr) ? colorImg.formatChanged : depthImg.formatChanged;
                         if (imgFormatChanged) {
                             depthFb->discardLastWrite();
                         }
                         else if (depthFb->isLastWriteDifferent(Framebuffer::Type::Depth)) {
-                            RenderTargetKey otherDepthTargetKey(depthFb->addressStart, depthFb->width, depthFb->siz, depthFb->lastWriteType);
-                            RenderTarget &otherDepthTarget = targetManager.get(otherDepthTargetKey);
-                            if (!otherDepthTarget.isEmpty()) {
-                                const FixedRect &r = depthFb->lastWriteRect;
-                                depthTarget->copyFromTarget(ext.workloadGraphicsWorker, &otherDepthTarget, r.left(false), r.top(false), r.width(false, true), r.height(false, true), ext.shaderLibrary);
+                            if (!fullDepthClearPair) {
+                                RenderTargetKey otherDepthTargetKey(depthFb->addressStart, depthFb->width, depthFb->siz, depthFb->lastWriteType);
+                                RenderTarget &otherDepthTarget = targetManager.get(otherDepthTargetKey);
+                                if (!otherDepthTarget.isEmpty()) {
+                                    const FixedRect &r = depthFb->lastWriteRect;
+                                    depthTarget->copyFromTarget(ext.workloadGraphicsWorker, &otherDepthTarget, r.left(false), r.top(false), r.width(false, true), r.height(false, true), ext.shaderLibrary);
+                                    depthFb->discardLastWrite();
+                                    depthFormatUpdated = true;
+                                }
+                            }
+                            else {
                                 depthFb->discardLastWrite();
-                                depthFormatUpdated = true;
                             }
                         }
 
                         if (imgFormatChanged) {
-                            depthTarget->clearDepthTarget(ext.workloadGraphicsWorker);
-                            depthFb->readHeight = 0;
+                            if (fullDepthClearPair) {
+                                depthFb->readHeight = depthFb->height;
+                            }
+                            else {
+                                depthFb->readHeight = 0;
+                                uint32_t readRowCount = depthFb->height;
+                                bool skipUniformMaxDepth = (readRowCount == 0);
+                                if (readRowCount > 0) {
+                                    const uint32_t rowBytes = depthFb->imageRowBytes(depthFb->width);
+                                    const uint32_t neededBytes = rowBytes * readRowCount;
+                                    const FramebufferStorage::Handle *storageHandle = workload.fbStorage.get(f, depthFb->addressStart);
+                                    if ((storageHandle != nullptr) && (neededBytes > 0) &&
+                                        (storageHandle->size >= neededBytes) && ((neededBytes & 3u) == 0)) {
+                                        const uint32_t *words = reinterpret_cast<const uint32_t *>(workload.fbStorage.getRDRAM(*storageHandle));
+                                        const uint32_t wordCount = neededBytes >> 2;
+                                        skipUniformMaxDepth = true;
+                                        for (uint32_t w = 0; w < wordCount; w++) {
+                                            if (words[w] != 0xFFFCFFFCu) {
+                                                skipUniformMaxDepth = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (skipUniformMaxDepth) {
+                                    // Fold the clear into recordFramebuffer's existing render pass
+                                    // (avoids dummyTexture creation and an extra render pass + barrier).
+                                    deferClearDepth = true;
+                                    depthFb->readHeight = depthFb->height;
+                                }
+                                else {
+                                    depthTarget->clearDepthTarget(ext.workloadGraphicsWorker);
+                                }
+                            }
                         }
 
                         if (depthFb->height > depthFb->readHeight) {
-                            uint32_t readRowCount = depthFb->height - depthFb->readHeight;
-                            FramebufferChange *depthFbChange = depthFb->readChangeFromStorage(ext.workloadGraphicsWorker, workload.fbStorage, scratchFbChangePool, Framebuffer::Type::Depth,
-                                G_IM_FMT_DEPTH, f, depthFb->readHeight, readRowCount, ext.shaderLibrary);
-
-                            if (depthFbChange != nullptr) {
-                                depthTarget->copyFromChanges(ext.workloadGraphicsWorker, *depthFbChange, depthFb->width, readRowCount, depthFb->readHeight, ext.shaderLibrary);
-                                depthFbChanged = true;
+                            if (fullDepthClearPair && (depthFb->readHeight == 0)) {
+                                depthFb->readHeight = depthFb->height;
                             }
+                            else {
+                                uint32_t readRowCount = depthFb->height - depthFb->readHeight;
+                                FramebufferChange *depthFbChange = depthFb->readChangeFromStorage(ext.workloadGraphicsWorker, workload.fbStorage, scratchFbChangePool, Framebuffer::Type::Depth,
+                                    G_IM_FMT_DEPTH, f, depthFb->readHeight, readRowCount, ext.shaderLibrary);
 
-                            depthFb->readHeight = depthFb->height;
+                                if (depthFbChange != nullptr) {
+                                    depthTarget->copyFromChanges(ext.workloadGraphicsWorker, *depthFbChange, depthFb->width, readRowCount, depthFb->readHeight, ext.shaderLibrary);
+                                    depthFbChanged = true;
+                                }
+                                depthFb->readHeight = depthFb->height;
+                            }
                         }
                     }
                     
-                    framebufferRenderer->recordFramebuffer(ext.workloadGraphicsWorker, framebufferIndex++);
+                    framebufferRenderer->recordFramebuffer(ext.workloadGraphicsWorker, framebufferIndex++, deferClearColor, deferClearDepth);
 
-                    // Transition the render targets in case the present queue will show them so it doesn't have to perform transitions.
-                    if (colorTarget != nullptr && depthTarget != nullptr) {
-                        RenderTextureBarrier textureBarriers[] = {
-                            RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::SHADER_READ),
-                            RenderTextureBarrier(depthTarget->texture.get(), RenderTextureLayout::SHADER_READ)
-                        };
-
-                        ext.workloadGraphicsWorker->commandList->barriers(RenderBarrierStage::GRAPHICS, textureBarriers, uint32_t(std::size(textureBarriers)));
+                    // Record targets to transition to SHADER_READ once at the end of the chunk
+                    // (for PresentQueue) rather than inserting a full barrier after every pair.
+                    if (colorTarget != nullptr) {
+                        endOfChunkShaderReadTextures.push_back(colorTarget->texture.get());
                     }
-                    else {
-                        RenderTarget *chosenTarget = (colorTarget != nullptr) ? colorTarget : depthTarget;
-                        ext.workloadGraphicsWorker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(chosenTarget->texture.get(), RenderTextureLayout::SHADER_READ));
+                    if (depthTarget != nullptr) {
+                        endOfChunkShaderReadTextures.push_back(depthTarget->texture.get());
                     }
 
                     // Do the resolve if using MSAA while target override is active and we're on the correct framebuffer pair index.
@@ -959,6 +1076,22 @@ namespace RT64 {
                 
                 fbManager.recordOperations(ext.workloadGraphicsWorker, &workload.fbChangePool, &workload.fbStorage, ext.shaderLibrary, ext.textureCache,
                     fbPair.endFbOperations, targetManager, fixedResScale, f, workload.submissionFrame);
+            }
+
+            // Transition all unique render targets touched in this chunk to SHADER_READ in a single batched barrier
+            // so PresentQueue (or subsequent readbacks) can read them without per-pair layout ping-pong.
+            if (!endOfChunkShaderReadTextures.empty()) {
+                std::sort(endOfChunkShaderReadTextures.begin(), endOfChunkShaderReadTextures.end());
+                endOfChunkShaderReadTextures.erase(
+                    std::unique(endOfChunkShaderReadTextures.begin(), endOfChunkShaderReadTextures.end()),
+                    endOfChunkShaderReadTextures.end());
+                thread_local std::vector<RenderTextureBarrier> endBarriers;
+                endBarriers.clear();
+                endBarriers.reserve(endOfChunkShaderReadTextures.size());
+                for (RenderTexture *tex : endOfChunkShaderReadTextures) {
+                    endBarriers.emplace_back(RenderTextureBarrier(tex, RenderTextureLayout::SHADER_READ));
+                }
+                ext.workloadGraphicsWorker->commandList->barriers(RenderBarrierStage::GRAPHICS, endBarriers);
             }
 
             ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), 1);
@@ -1011,6 +1144,7 @@ namespace RT64 {
 
     void WorkloadQueue::renderThreadLoop() {
         Thread::setCurrentThreadName("RT64 Workload");
+        Thread::setCurrentThreadPriority(Thread::Priority::Highest);
 
         WorkloadConfiguration workloadConfig;
         int64_t logicalTicks = 0;

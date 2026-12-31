@@ -773,6 +773,7 @@ namespace RT64 {
 
     void PresentQueue::threadLoop() {
         Thread::setCurrentThreadName("RT64 Present");
+        Thread::setCurrentThreadPriority(Thread::Priority::High);
 
         // Create the semaphore the acquire method will use.
         acquiredSemaphore = ext.device->createCommandSemaphore();

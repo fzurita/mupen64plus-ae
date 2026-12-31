@@ -571,6 +571,52 @@ namespace RT64 {
             colorFb->clearChanged();
             colorFb->addDitherPatterns(fbPair.ditherPatterns);
 
+            // Mirror pure 16-bit FillRect clears on narrow auxiliary buffers
+            // (e.g. Pokemon Snap's 64x624 0xFFFC clear covering 13 contiguous
+            // 64x48 Z-buffers in one FillRect) into RDRAM and fbStorage so child
+            // sub-buffers inherit the cleared value instead of stale CPU RAM.
+            if (fbPair.fillRectOnly && (colorImg.siz == G_IM_SIZ_16b) && (colorImg.width < 256) &&
+                (RDRAM != nullptr) && (fbPair.projectionCount > 0) && (fbPair.projections[0].gameCallCount > 0)) {
+                const int32_t rectL = fbPair.drawColorRect.left(false);
+                const int32_t rectR = fbPair.drawColorRect.right(true);
+                const uint32_t rowStart = uint32_t(std::max<int32_t>(0, fbPair.drawColorRect.top(false)));
+                const uint32_t rowEnd = uint32_t(std::max<int32_t>(0, fbPair.drawColorRect.bottom(true)));
+                if ((rectL <= 0) && (rectR >= int32_t(colorImg.width)) && (rowEnd > rowStart)) {
+                    const uint32_t rowBytes = colorFb->imageRowBytes(colorImg.width);
+                    const uint64_t fillStart = uint64_t(colorImg.address) + uint64_t(rowStart) * uint64_t(rowBytes);
+                    const uint64_t fillBytes = uint64_t(rowEnd - rowStart) * uint64_t(rowBytes);
+                    if ((fillBytes > 0) && ((fillStart & 3ull) == 0) && ((fillBytes & 3ull) == 0) &&
+                        (fillStart + fillBytes <= 0x800000ull)) {
+                        const uint32_t fillWord = fbPair.projections[0].gameCalls[0].callDesc.fillColor;
+                        uint32_t *dstWords = reinterpret_cast<uint32_t *>(&RDRAM[fillStart]);
+                        const uint32_t wordCount = uint32_t(fillBytes >> 2);
+                        for (uint32_t w = 0; w < wordCount; w++) {
+                            dstWords[w] = fillWord;
+                        }
+                        workload.fbStorage.store(fbPairIndex, uint32_t(fillStart), &RDRAM[fillStart], uint32_t(fillBytes));
+                        colorFb->ijimIgnoreNextRamDiff = true;
+
+                        // Any existing child/interior framebuffer inside this FillRect's byte
+                        // range just had its RDRAM overwritten by the clear (e.g. multi-Z-buffer
+                        // clears across passes/photos); force WorkloadQueue to clear its stale
+                        // GPU RenderTarget and reload from fbStorage on next use.
+                        const uint64_t fillEnd = fillStart + fillBytes;
+                        for (auto &kv : framebufferManager.framebuffers) {
+                            Framebuffer &other = kv.second;
+                            if ((&other != colorFb) &&
+                                (uint64_t(other.addressStart) >= fillStart) &&
+                                (uint64_t(other.addressStart) < fillEnd)) {
+                                other.rdramChanged = true;
+                                other.ijimNativeSynced = false;
+                                other.ijimIgnoreNextRamDiff = false;
+                                other.fbInfoGpuDirty = false;
+                                other.fbInfoLastWorkloadId = 0;
+                            }
+                        }
+                    }
+                }
+            }
+
             RT64::Framebuffer *depthFb = nullptr;
             if (fbPair.depthRead || fbPair.depthWrite) {
                 if (!fbPair.drawDepthRect.isNull()) {
@@ -581,14 +627,28 @@ namespace RT64 {
                 depthImg.formatChanged = depthFb->widthChanged || depthFb->sizChanged || depthFb->rdramChanged;
                 depthFb->clearChanged();
 
-                // Detect a fast path by checking if the framebuffer pair previous to the current one only did fill rects.
-                // This is a very good indicator that the previous framebuffer pair was only intended to clear the depth
-                // buffer and we can skip the color to depth conversion.
-                int previousFbPairIndex = workload.currentFramebufferPairIndex() - 1;
-                if (previousFbPairIndex >= 0) {
-                    FramebufferPair &previousFbPair = workload.fbPairs[previousFbPairIndex];
-                    if (previousFbPair.fillRectOnly && (previousFbPair.colorImage.address == depthImg.address) && (previousFbPair.colorImage.siz == G_IM_SIZ_16b)) {
+                // Snapshot RDRAM for newly created or invalidated depth buffers
+                // (e.g. child buffers initialized by an enclosing FillRect clear
+                // earlier in the same workload) so WorkloadQueue reads the fresh data.
+                if ((RDRAM != nullptr) && (depthImg.formatChanged || (depthFb->RAMBytes == 0))) {
+                    const uint64_t storeBytes = uint64_t(depthFb->imageRowBytes(colorImg.width)) * uint64_t(depthFb->height);
+                    if ((storeBytes > 0) && (uint64_t(depthFb->addressStart) + storeBytes <= 0x800000ull)) {
+                        workload.fbStorage.store(fbPairIndex, depthFb->addressStart, &RDRAM[depthFb->addressStart], uint32_t(storeBytes));
+                    }
+                }
+
+                // Detect a fast path by checking if a preceding fillRectOnly framebuffer pair
+                // cleared this depth buffer (stepping past intervening pure color FillRect clears).
+                for (int prevIdx = workload.currentFramebufferPairIndex() - 1; prevIdx >= 0; prevIdx--) {
+                    FramebufferPair &previousFbPair = workload.fbPairs[prevIdx];
+                    if (!previousFbPair.fillRectOnly ||
+                        !previousFbPair.startFbOperations.empty() ||
+                        !previousFbPair.endFbOperations.empty()) {
+                        break;
+                    }
+                    if ((previousFbPair.colorImage.address == depthImg.address) && (previousFbPair.colorImage.siz == G_IM_SIZ_16b)) {
                         previousFbPair.fastPaths.clearDepthOnly = true;
+                        break;
                     }
                 }
             }
@@ -598,22 +658,35 @@ namespace RT64 {
                 fbPair.syncRequired = true;
             }
 
-            uint32_t colorFbBytes = colorFb->imageRowBytes(colorWriteWidth) * colorFb->height;
+            uint32_t colorRowBytes = colorFb->imageRowBytes(colorWriteWidth);
+            uint32_t colorFbBytes = colorRowBytes * colorFb->height;
             uint64_t writeTimestamp = framebufferManager.nextWriteTimestamp();
             colorFb->RAMBytes = std::max(colorFb->RAMBytes, colorFbBytes);
             colorFb->modifiedBytes = std::max(int32_t(colorFb->modifiedBytes - colorFbBytes), 0);
             colorFb->lastWriteFmt = colorImg.fmt;
             colorFb->lastWriteTimestamp = writeTimestamp;
-            framebufferManager.changeRAM(colorFb, colorFb->addressStart, colorFb->addressStart + colorFbBytes);
+            {
+                const uint32_t drawStart = colorFb->addressStart + uint32_t(std::max<int32_t>(0, fbPair.drawColorRect.top(false))) * colorRowBytes;
+                const uint32_t drawEnd = colorFb->addressStart + colorRowBytes * colorHeight;
+                if (drawEnd > drawStart) {
+                    framebufferManager.changeRAM(colorFb, drawStart, drawEnd);
+                }
+            }
 
             bool depthWrite = fbPair.depthWrite && (depthFb != nullptr);
             if (depthWrite && (depthWriteWidth > 0)) {
-                uint32_t depthFbBytes = depthFb->imageRowBytes(depthWriteWidth) * depthFb->height;
+                uint32_t depthRowBytes = depthFb->imageRowBytes(depthWriteWidth);
+                uint32_t depthFbBytes = depthRowBytes * depthFb->height;
                 depthFb->RAMBytes = std::max(depthFb->RAMBytes, depthFbBytes);
                 depthFb->modifiedBytes = std::max(int32_t(depthFb->modifiedBytes - depthFbBytes), 0);
                 depthFb->lastWriteFmt = G_IM_FMT_DEPTH;
                 depthFb->lastWriteTimestamp = writeTimestamp;
-                framebufferManager.changeRAM(depthFb, depthFb->addressStart, depthFb->addressStart + depthFbBytes);
+                const FixedRect &dRect = fbPair.drawDepthRect.isEmpty() ? fbPair.drawColorRect : fbPair.drawDepthRect;
+                const uint32_t drawStart = depthFb->addressStart + uint32_t(std::max<int32_t>(0, dRect.top(false))) * depthRowBytes;
+                const uint32_t drawEnd = depthFb->addressStart + depthRowBytes * uint32_t(std::max<int32_t>(0, dRect.bottom(true)));
+                if (drawEnd > drawStart) {
+                    framebufferManager.changeRAM(depthFb, drawStart, drawEnd);
+                }
             }
 
             if (fbPair.syncRequired) {
@@ -652,25 +725,32 @@ namespace RT64 {
             // since a game like Dr. Mario 64 can rewrite identical pill pixels across frames
             // while RDP redraws the background on the GPU).
             thread_local std::vector<Framebuffer *> fbInfoWriteFbs;
+            thread_local std::vector<Framebuffer *> fbInfoUploadFbs;
             fbInfoWriteFbs.clear();
+            fbInfoUploadFbs.clear();
             if (fbInfoActive) {
                 for (auto &kv : framebufferManager.framebuffers) {
-                    if (kv.second.fbInfoWriteCount > 0) {
-                        fbInfoWriteFbs.push_back(&kv.second);
+                    Framebuffer &fb = kv.second;
+                    if (fb.fbInfoWriteCount > 0) {
+                        fbInfoWriteFbs.push_back(&fb);
+                        const uint32_t pixelCount = fb.width * fb.height;
+                        if ((pixelCount > 0) && (fb.fbInfoWriteCount >= (pixelCount / 4u))) {
+                            // >= 25% of the framebuffer was overwritten by CPU/DMA (e.g.
+                            // repurposed as heap/overlay on a scene transition); discard it
+                            // just like uploadRAM instead of uploading non-image data.
+                            drawFbDiscards.emplace_back(fb.addressStart);
+                            fb.clearFBInfoWrites();
+                        }
+                        else {
+                            fbInfoUploadFbs.push_back(&fb);
+                        }
                     }
                 }
             }
 
-            if (!fbInfoWriteFbs.empty()) {
-                RenderWorkerExecution execution(ext.framebufferGraphicsWorker);
-                for (Framebuffer *wfb : fbInfoWriteFbs) {
-                    framebufferManager.uploadFBInfoWrites(ext.framebufferGraphicsWorker, wfb, workload.fbChangePool, RDRAM, drawFbOperations, ext.shaderLibrary->usesHDR);
-                }
-            }
-
+            thread_local std::vector<Framebuffer *> uploadFbs;
+            uploadFbs.clear();
             if (!differentFbs.empty()) {
-                thread_local std::vector<Framebuffer *> uploadFbs;
-                uploadFbs.clear();
                 for (Framebuffer *dfb : differentFbs) {
                     if (std::find(fbInfoWriteFbs.begin(), fbInfoWriteFbs.end(), dfb) != fbInfoWriteFbs.end()) {
                         continue;
@@ -695,12 +775,95 @@ namespace RT64 {
                         drawFbDiscards.emplace_back(dfb->addressStart);
                         continue;
                     }
+                    // Fast CPU diff against the last synced RDRAM snapshot:
+                    // avoids a synchronous GPU compute diff + fence wait per buffer
+                    // when >=25% of pixels changed (discard), or uploads directly via
+                    // CPU staging when <25% changed in a supported format.
+                    if (dfb->RAMBytes > 0) {
+                        const uint32_t diffPixels = dfb->countChangedPixelsCPU(&RDRAM[dfb->addressStart], dfb->height);
+                        if (diffPixels == 0) {
+                            continue;
+                        }
+                        if (diffPixels != UINT32_MAX) {
+                            const uint32_t diffBytes = diffPixels << dfb->siz >> 1;
+                            if ((dfb->modifiedBytes + diffBytes) >= (dfb->RAMBytes / 4u)) {
+                                dfb->modifiedBytes += diffBytes;
+                                drawFbDiscards.emplace_back(dfb->addressStart);
+                                continue;
+                            }
+                            const bool isDepth = (dfb->lastWriteType == Framebuffer::Type::Depth) || (dfb->lastWriteFmt == G_IM_FMT_DEPTH);
+                            const bool canCpuUpload =
+                                (isDepth && (dfb->siz == G_IM_SIZ_16b)) ||
+                                (!isDepth && (
+                                    ((dfb->siz == G_IM_SIZ_16b) && (dfb->lastWriteFmt == G_IM_FMT_RGBA)) ||
+                                    ((dfb->siz == G_IM_SIZ_32b) && (dfb->lastWriteFmt == G_IM_FMT_RGBA)) ||
+                                    ((dfb->siz == G_IM_SIZ_8b) && (dfb->lastWriteFmt == G_IM_FMT_I))));
+                            const uint32_t pixelCount = dfb->width * dfb->height;
+                            if (canCpuUpload && (pixelCount > 0)) {
+                                dfb->fbInfoWriteMask.assign(pixelCount, 0);
+                                dfb->fbInfoWriteMaskWidth = dfb->width;
+                                dfb->fbInfoWriteMaskHeight = dfb->height;
+                                uint32_t marked = 0;
+                                const uint8_t *ram = &RDRAM[dfb->addressStart];
+                                const uint8_t *snap = dfb->lastRAMSnapshot.data();
+                                if (dfb->siz == G_IM_SIZ_16b) {
+                                    const uint16_t *a = reinterpret_cast<const uint16_t *>(ram);
+                                    const uint16_t *b = reinterpret_cast<const uint16_t *>(snap);
+                                    for (uint32_t i = 0; i < pixelCount; i++) {
+                                        if (a[i] != b[i]) {
+                                            const uint32_t p = i ^ 1u;
+                                            if (p < pixelCount) {
+                                                dfb->fbInfoWriteMask[p] = 1;
+                                                marked++;
+                                            }
+                                        }
+                                    }
+                                }
+                                else if (dfb->siz == G_IM_SIZ_32b) {
+                                    const uint32_t *a = reinterpret_cast<const uint32_t *>(ram);
+                                    const uint32_t *b = reinterpret_cast<const uint32_t *>(snap);
+                                    for (uint32_t i = 0; i < pixelCount; i++) {
+                                        if (a[i] != b[i]) {
+                                            dfb->fbInfoWriteMask[i] = 1;
+                                            marked++;
+                                        }
+                                    }
+                                }
+                                else if (dfb->siz == G_IM_SIZ_8b) {
+                                    for (uint32_t i = 0; i < pixelCount; i++) {
+                                        if (ram[i] != snap[i]) {
+                                            const uint32_t p = i ^ 3u;
+                                            if (p < pixelCount) {
+                                                dfb->fbInfoWriteMask[p] = 1;
+                                                marked++;
+                                            }
+                                        }
+                                    }
+                                }
+                                dfb->fbInfoWriteCount = marked;
+                                dfb->modifiedBytes += diffBytes;
+                                dfb->updateRAMSnapshot(ram, 0, dfb->height, dfb->width);
+                                if (marked > 0) {
+                                    fbInfoUploadFbs.push_back(dfb);
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     uploadFbs.push_back(dfb);
                 }
-                if (!uploadFbs.empty()) {
-                    RenderWorkerExecution execution(ext.framebufferGraphicsWorker);
-                    framebufferManager.uploadRAM(ext.framebufferGraphicsWorker, uploadFbs.data(), uploadFbs.size(), workload.fbChangePool, RDRAM, true, drawFbOperations, drawFbDiscards, ext.shaderLibrary);
+            }
+
+            if (!fbInfoUploadFbs.empty()) {
+                RenderWorkerExecution execution(ext.framebufferGraphicsWorker);
+                for (Framebuffer *wfb : fbInfoUploadFbs) {
+                    framebufferManager.uploadFBInfoWrites(ext.framebufferGraphicsWorker, wfb, workload.fbChangePool, RDRAM, drawFbOperations, ext.shaderLibrary->usesHDR);
                 }
+            }
+
+            if (!uploadFbs.empty()) {
+                RenderWorkerExecution execution(ext.framebufferGraphicsWorker);
+                framebufferManager.uploadRAM(ext.framebufferGraphicsWorker, uploadFbs.data(), uploadFbs.size(), workload.fbChangePool, RDRAM, true, drawFbOperations, drawFbDiscards, ext.shaderLibrary);
             }
 
             framebufferManager.performDiscards(drawFbDiscards);
@@ -2052,23 +2215,131 @@ namespace RT64 {
             }
             workload.hasDeferredUploads = !workload.deferredUploads.empty();
             if (renderToRDRAM) {
+                auto retireOverwrittenInteriorFBs = [&](const Framebuffer *writtenFb, const FixedRect &drawRect) {
+                    const uint32_t rowBytes = writtenFb->imageRowBytes(writtenFb->width);
+                    if (rowBytes == 0) {
+                        return;
+                    }
+                    const int32_t topRow = std::clamp(drawRect.top(false), 0, int32_t(writtenFb->height));
+                    const int32_t bottomRow = std::clamp(drawRect.bottom(true), topRow, int32_t(writtenFb->height));
+                    if (bottomRow <= topRow) {
+                        return;
+                    }
+                    const uint32_t drawStart = writtenFb->addressStart + uint32_t(topRow) * rowBytes;
+                    const uint32_t drawEnd = writtenFb->addressStart + uint32_t(bottomRow) * rowBytes;
+                    for (auto &kv : framebufferManager.framebuffers) {
+                        Framebuffer &other = kv.second;
+                        if (&other == writtenFb) {
+                            continue;
+                        }
+                        // Any framebuffer starting at or after writtenFb's base whose byte range
+                        // overlaps this draw's written rows has had its RDRAM repurposed/overwritten.
+                        if ((other.addressStart >= writtenFb->addressStart) &&
+                            (other.addressStart < drawEnd) &&
+                            (other.addressEnd > drawStart)) {
+                            other.fbInfoGpuDirty = false;
+                            other.fbInfoLastWorkloadId = 0;
+                        }
+                    }
+                };
+
                 // Keep State::framebufferManager tracking coherent for checkRDRAM and FBInfo.
                 for (uint32_t f = 0; f < workload.fbPairCount; f++) {
-                    const FramebufferPair &fbPair = workload.fbPairs[f];
+                    FramebufferPair &fbPair = workload.fbPairs[f];
                     if (!fbPair.drawColorRect.isEmpty()) {
                         Framebuffer *cFb = framebufferManager.find(fbPair.colorImage.address);
                         if (cFb != nullptr) {
-                            cFb->lastWriteType = Framebuffer::Type::Color;
-                            cFb->lastWriteFmt = fbPair.colorImage.fmt;
+                            retireOverwrittenInteriorFBs(cFb, fbPair.drawColorRect);
+                            // If a narrow auxiliary FillRect clear (already mirrored to RDRAM and
+                            // fbStorage for all child buffers) covers known interior child buffers
+                            // or had its parent framebuffer clamped by changeRAM, clamp both cFb
+                            // and the GPU clear rect to the earliest child boundary so WorkloadQueue
+                            // does not inflate/resize paired RenderTargets across frames.
+                            if (fbPair.fillRectOnly && (fbPair.colorImage.siz == G_IM_SIZ_16b) &&
+                                (fbPair.colorImage.width < 256) && (cFb->height > 0)) {
+                                const uint32_t rowBytes = cFb->imageRowBytes(fbPair.colorImage.width);
+                                const uint32_t rectBottom = uint32_t(std::max<int32_t>(0, fbPair.drawColorRect.bottom(true)));
+                                uint32_t clampRows = cFb->height;
+                                bool hasInteriorChild = false;
+                                if ((rowBytes > 0) && (rectBottom > 0)) {
+                                    const uint32_t rectEnd = cFb->addressStart + rowBytes * rectBottom;
+                                    for (const auto &kv : framebufferManager.framebuffers) {
+                                        const Framebuffer &other = kv.second;
+                                        if ((&other != cFb) &&
+                                            (other.addressStart > cFb->addressStart) &&
+                                            (other.addressStart < rectEnd)) {
+                                            hasInteriorChild = true;
+                                            const uint32_t childRow = (other.addressStart - cFb->addressStart) / rowBytes;
+                                            if ((childRow > 0) && (childRow < clampRows)) {
+                                                clampRows = childRow;
+                                            }
+                                        }
+                                    }
+                                    // If this multi-buffer clear spans interior child buffers and a
+                                    // non-FillRect pair in the same workload uses cFb as a smaller
+                                    // sub-buffer (e.g. 64x48 while child #0 was offscreen/discarded),
+                                    // clamp to that actual rendered height.
+                                    if (hasInteriorChild) {
+                                        uint32_t maxNonFillRows = 0;
+                                        for (uint32_t f2 = 0; f2 < workload.fbPairCount; f2++) {
+                                            if (f2 == f) continue;
+                                            const FramebufferPair &p2 = workload.fbPairs[f2];
+                                            if (p2.fillRectOnly || p2.drawColorRect.isEmpty()) continue;
+                                            if ((p2.colorImage.address == cFb->addressStart) ||
+                                                ((p2.depthRead || p2.depthWrite) && (p2.depthImage.address == cFb->addressStart))) {
+                                                maxNonFillRows = std::max(maxNonFillRows, uint32_t(std::max<int32_t>(0, p2.drawColorRect.bottom(true))));
+                                            }
+                                        }
+                                        if ((maxNonFillRows > 0) && (maxNonFillRows < clampRows)) {
+                                            clampRows = maxNonFillRows;
+                                        }
+                                    }
+                                }
+                                if ((clampRows > 0) && (clampRows < cFb->height)) {
+                                    cFb->height = clampRows;
+                                    cFb->maxHeight = std::min(cFb->maxHeight, clampRows);
+                                    cFb->readHeight = std::min(cFb->readHeight, clampRows);
+                                    cFb->addressEnd = cFb->addressStart + rowBytes * clampRows;
+                                }
+                                if ((clampRows > 0) && (rectBottom > clampRows)) {
+                                    const int32_t clampedLry = int32_t(clampRows) << 2;
+                                    fbPair.drawColorRect.lry = clampedLry;
+                                    fbPair.scissorRect.lry = std::min(fbPair.scissorRect.lry, clampedLry);
+                                    for (uint32_t pr = 0; pr < fbPair.projectionCount; pr++) {
+                                        Projection &proj = fbPair.projections[pr];
+                                        proj.scissorRect.lry = std::min(proj.scissorRect.lry, clampedLry);
+                                        for (uint32_t g = 0; g < proj.gameCallCount; g++) {
+                                            proj.gameCalls[g].callDesc.rect.lry = std::min(proj.gameCalls[g].callDesc.rect.lry, clampedLry);
+                                        }
+                                    }
+                                }
+                            }
+                            if (fbPair.fastPaths.clearDepthOnly) {
+                                cFb->lastWriteType = Framebuffer::Type::Depth;
+                                cFb->lastWriteFmt = G_IM_FMT_DEPTH;
+                            }
+                            else {
+                                cFb->lastWriteType = Framebuffer::Type::Color;
+                                cFb->lastWriteFmt = fbPair.colorImage.fmt;
+                            }
                             cFb->ijimNativeSynced = false;
+                            cFb->fbInfoGpuDirty = true;
+                            cFb->fbInfoLastWorkloadId = workload.submissionFrame;
+                            cFb->clearFBInfoWrites();
                         }
                     }
                     if ((fbPair.depthRead || fbPair.depthWrite) && !fbPair.drawDepthRect.isEmpty()) {
                         Framebuffer *dFb = framebufferManager.find(fbPair.depthImage.address);
                         if (dFb != nullptr) {
+                            if (fbPair.depthWrite) {
+                                retireOverwrittenInteriorFBs(dFb, fbPair.drawDepthRect);
+                            }
                             dFb->lastWriteType = Framebuffer::Type::Depth;
                             dFb->lastWriteFmt = G_IM_FMT_DEPTH;
                             dFb->ijimNativeSynced = false;
+                            dFb->fbInfoGpuDirty = true;
+                            dFb->fbInfoLastWorkloadId = workload.submissionFrame;
+                            dFb->clearFBInfoWrites();
                         }
                     }
                 }

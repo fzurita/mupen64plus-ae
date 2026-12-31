@@ -168,7 +168,7 @@ namespace RT64 {
         void addFramebuffer(const DrawParams &p);
         void endFramebuffers(RenderWorker *worker, const DrawBuffers *drawBuffers, const OutputBuffers *outputBuffers, bool rtEnabled);
         void recordSetup(RenderWorker *worker, std::vector<BufferUploader *> bufferUploaders, RSPProcessor *rspProcessor, VertexProcessor *vertexProcessor, const OutputBuffers *outputBuffers, bool rtEnabled);
-        void recordFramebuffer(RenderWorker *worker, uint32_t framebufferIndex);
+        void recordFramebuffer(RenderWorker *worker, uint32_t framebufferIndex, bool clearColorOnBegin = false, bool clearDepthOnBegin = false);
         void waitForUploaders();
         void advanceFrame(bool rtEnabled);
 

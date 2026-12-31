@@ -6,7 +6,6 @@
 
 #include <sstream>
 #include <filesystem>
-#include <unordered_set>
 
 #include "common/rt64_common.h"
 #include "common/rt64_emulator_configuration.h"
@@ -146,7 +145,6 @@ namespace RT64 {
         uint32_t threadsAvailable;
         ProfilingTimer dlApiProfiler = ProfilingTimer(120);
         ProfilingTimer screenApiProfiler = ProfilingTimer(120);
-        std::unordered_set<uint32_t> fbInfoReadAddrs;
 
 #   if RT_ENABLED
         RaytracingConfiguration rtConfig;
@@ -187,6 +185,8 @@ namespace RT64 {
         uint32_t getFrameBufferInfo(FBInfoEntry *entries, uint32_t maxEntries);
         void onFBRead(uint32_t addr);
         void onFBWrite(uint32_t addr, uint32_t size);
+        void syncAllDirtyFramebuffersToRDRAM();
+        void onViChanged();
 
         // [IJIM fbReadback] On-demand GPU->RDRAM RGB5551 readback of a rendered
         // color RenderTarget (used when CPU reads the front framebuffer, e.g.
