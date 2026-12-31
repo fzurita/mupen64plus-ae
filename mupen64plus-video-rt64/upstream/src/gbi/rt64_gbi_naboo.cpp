@@ -501,26 +501,92 @@ namespace RT64 {
             dmem[(addr & 0xFFFu) ^ 3u] = v;
         }
 
-        // ---- native-LE DMEM accessors (for DMA'd pc_port guest structs) ----
+        // ---- guest-struct DMEM / RDRAM accessors ----
+        // Under RT64_NATIVE_LE_STRUCTS (pc_port), DMA'd guest structs (vertices,
+        // lights, normals, colors, viewport, particles, terrain buffers) are native
+        // little-endian linear structs. On standard N64 emulators (swap32 RDRAM),
+        // 16-bit halfwords are XOR'd with 2 and 8-bit bytes are XOR'd with 3.
 
-        static inline uint16_t rd16LE(uint32_t addr) {
+#ifdef RT64_NATIVE_LE_STRUCTS
+        static inline uint8_t rdGuest8(uint32_t addr) {
+            return dmem[addr & 0xFFFu];
+        }
+
+        static inline void wrGuest8(uint32_t addr, uint8_t v) {
+            dmem[addr & 0xFFFu] = v;
+        }
+
+        static inline uint16_t rdGuest16(uint32_t addr) {
             uint16_t v = 0;
             memcpy(&v, dmem + (addr & 0xFFEu), 2);
             return v;
         }
 
-        static inline int16_t rds16LE(uint32_t addr) {
-            return static_cast<int16_t>(rd16LE(addr));
-        }
-
-        static inline void wr16LE(uint32_t addr, uint16_t v) {
+        static inline void wrGuest16(uint32_t addr, uint16_t v) {
             memcpy(dmem + (addr & 0xFFEu), &v, 2);
         }
 
-        static inline uint32_t rd32LE(uint32_t addr) {
+        static inline uint32_t rdGuest32(uint32_t addr) {
             uint32_t v = 0;
             memcpy(&v, dmem + (addr & 0xFFCu), 4);
             return v;
+        }
+
+        static inline uint16_t rdGuest16RDRAM(State *state, uint32_t phys) {
+            phys &= 0xFFFFFEu;
+            if (phys + 2u > RDRAMSize) return 0;
+            uint16_t v = 0;
+            memcpy(&v, state->fromRDRAM(phys), 2);
+            return v;
+        }
+
+        static inline uint8_t rdGuest8RDRAM(State *state, uint32_t phys) {
+            phys &= 0xFFFFFFu;
+            if (phys >= RDRAMSize) return 0;
+            return state->fromRDRAM(phys)[0];
+        }
+#else
+        static inline uint8_t rdGuest8(uint32_t addr) {
+            return rd8(addr);
+        }
+
+        static inline void wrGuest8(uint32_t addr, uint8_t v) {
+            wr8(addr, v);
+        }
+
+        static inline uint16_t rdGuest16(uint32_t addr) {
+            return rd16(addr);
+        }
+
+        static inline void wrGuest16(uint32_t addr, uint16_t v) {
+            memcpy(dmem + ((addr & 0xFFEu) ^ 2u), &v, 2);
+        }
+
+        static inline uint32_t rdGuest32(uint32_t addr) {
+            return rd32(addr);
+        }
+
+        static inline uint16_t rdGuest16RDRAM(State *state, uint32_t phys) {
+            const uint32_t p = (phys & 0xFFFFFEu) ^ 2u;
+            if (p + 2u > RDRAMSize) return 0;
+            uint16_t v = 0;
+            memcpy(&v, state->fromRDRAM(p), 2);
+            return v;
+        }
+
+        static inline uint8_t rdGuest8RDRAM(State *state, uint32_t phys) {
+            const uint32_t p = (phys & 0xFFFFFFu) ^ 3u;
+            if (p >= RDRAMSize) return 0;
+            return state->fromRDRAM(p)[0];
+        }
+#endif
+
+        static inline int16_t rdsGuest16(uint32_t addr) {
+            return static_cast<int16_t>(rdGuest16(addr));
+        }
+
+        static inline int16_t rdsGuest16RDRAM(State *state, uint32_t phys) {
+            return static_cast<int16_t>(rdGuest16RDRAM(state, phys));
         }
 
         static void dmaGuardDrop(const char *site, uint32_t dst, uint32_t len, uint32_t srcPhys) {
@@ -957,9 +1023,9 @@ namespace RT64 {
             for (uint32_t i = 0; i < n; ++i) {
                 const uint32_t off = dmemAddr + i * 8u;
                 if (off + 6u > 0x1000u) break;
-                const int16_t x = static_cast<int16_t>(uint16_t(rd16LE(off + 0)) + x0);
-                const int16_t y = static_cast<int16_t>(uint16_t(rd16LE(off + 2)) + y0);
-                const int16_t z = static_cast<int16_t>(uint16_t(rd16LE(off + 4)) + z0);
+                const int16_t x = static_cast<int16_t>(uint16_t(rdGuest16(off + 0)) + x0);
+                const int16_t y = static_cast<int16_t>(uint16_t(rdGuest16(off + 2)) + y0);
+                const int16_t z = static_cast<int16_t>(uint16_t(rdGuest16(off + 4)) + z0);
                 storeNabooVertex(state, i,
                                  float(x) - float(sx0),
                                  float(y) - float(sy0),
@@ -997,24 +1063,25 @@ namespace RT64 {
                 const uint32_t idxAddr = dmemAddr + idx * 2u;
                 const uint32_t dstAddr = NABOO_DMEM_VTX_BUF + idx * 8u;
                 if (idxAddr + 2u > NABOO_DMEM_SIZE || dstAddr + 8u > NABOO_DMEM_SIZE) continue;
-                const uint16_t vidx = rd16LE(idxAddr);
+                const uint16_t vidx = rdGuest16(idxAddr);
                 const uint32_t phys = (basePhys + uint32_t(vidx) * 6u) & NABOO_RDRAM_ADDR_MASK;
                 if (phys + 6u > RDRAMSize) {
-                    wr16LE(dstAddr + 0u, 0u);
-                    wr16LE(dstAddr + 2u, 0u);
-                    wr16LE(dstAddr + 4u, 0u);
-                    wr16LE(dstAddr + 6u, 0u);
+                    wrGuest16(dstAddr + 0u, 0u);
+                    wrGuest16(dstAddr + 2u, 0u);
+                    wrGuest16(dstAddr + 4u, 0u);
+                    wrGuest16(dstAddr + 6u, 0u);
                     continue;
                 }
-                int16_t xyz[3];
-                memcpy(xyz, state->fromRDRAM(phys), 6);
-                wr16LE(dstAddr + 0u, static_cast<uint16_t>(xyz[0]));
-                wr16LE(dstAddr + 2u, static_cast<uint16_t>(xyz[1]));
-                wr16LE(dstAddr + 4u, static_cast<uint16_t>(xyz[2]));
-                wr16LE(dstAddr + 6u, 0u);
-                const int16_t x = static_cast<int16_t>(uint16_t(xyz[0]) + x0);
-                const int16_t y = static_cast<int16_t>(uint16_t(xyz[1]) + y0);
-                const int16_t z = static_cast<int16_t>(uint16_t(xyz[2]) + z0);
+                const int16_t rawX = rdsGuest16RDRAM(state, phys + 0u);
+                const int16_t rawY = rdsGuest16RDRAM(state, phys + 2u);
+                const int16_t rawZ = rdsGuest16RDRAM(state, phys + 4u);
+                wrGuest16(dstAddr + 0u, static_cast<uint16_t>(rawX));
+                wrGuest16(dstAddr + 2u, static_cast<uint16_t>(rawY));
+                wrGuest16(dstAddr + 4u, static_cast<uint16_t>(rawZ));
+                wrGuest16(dstAddr + 6u, 0u);
+                const int16_t x = static_cast<int16_t>(uint16_t(rawX) + x0);
+                const int16_t y = static_cast<int16_t>(uint16_t(rawY) + y0);
+                const int16_t z = static_cast<int16_t>(uint16_t(rawZ) + z0);
                 storeNabooVertex(state, idx,
                                  float(x) - float(sx0),
                                  float(y) - float(sy0),
@@ -1054,9 +1121,9 @@ namespace RT64 {
                 for (uint32_t i = 0; i < 32; ++i) {
                     if ((mask & (1u << i)) == 0) continue;
                     const uint32_t off = 0x170u + i * 8u;
-                    const int16_t x = rds16LE(off + 0);
-                    const int16_t y = rds16LE(off + 2);
-                    const int16_t z = rds16LE(off + 4);
+                    const int16_t x = rdsGuest16(off + 0);
+                    const int16_t y = rdsGuest16(off + 2);
+                    const int16_t z = rdsGuest16(off + 4);
                     storeNabooVertex(state, i, float(x), float(y), float(z));
                 }
 
@@ -1123,9 +1190,9 @@ namespace RT64 {
             for (uint32_t i = 0; i < 32; ++i) {
                 if ((mask & (1u << i)) == 0) continue;
                 const uint32_t off = 0x170u + i * 8u;
-                const int16_t x = rds16LE(off + 0);
-                const int16_t y = rds16LE(off + 2);
-                const int16_t z = rds16LE(off + 4);
+                const int16_t x = rdsGuest16(off + 0);
+                const int16_t y = rdsGuest16(off + 2);
+                const int16_t z = rdsGuest16(off + 4);
                 storeNabooVertex(state, i, float(x), float(y), float(z));
             }
 
@@ -1173,14 +1240,18 @@ namespace RT64 {
             if (count > 0x162u) count = 0x162u;
             uint8_t tmp[0x162 * 4];
             for (uint32_t i = 0; i < count; ++i) {
-                // Native-LE RGB565 halfwords written by dl_tri_quad_vertex_slot_emit.
-                const uint16_t v = rd16LE(addr + 2 * i);
+                const uint16_t v = rdGuest16(addr + 2 * i);
                 tmp[4 * i + 0] = static_cast<uint8_t>((v >> 8) & 0xF8u);
                 tmp[4 * i + 1] = static_cast<uint8_t>((v & 0x7E0u) >> 3);
                 tmp[4 * i + 2] = static_cast<uint8_t>((v & 0x1Fu) << 3);
                 tmp[4 * i + 3] = 0xFFu;
             }
-            memcpy(dmem + addr, tmp, count * 4u);
+            for (uint32_t i = 0; i < count; ++i) {
+                wrGuest8(addr + 4 * i + 0, tmp[4 * i + 0]);
+                wrGuest8(addr + 4 * i + 1, tmp[4 * i + 1]);
+                wrGuest8(addr + 4 * i + 2, tmp[4 * i + 2]);
+                wrGuest8(addr + 4 * i + 3, tmp[4 * i + 3]);
+            }
         }
 
         static void lightingBasic(uint32_t countRaw) {
@@ -1198,7 +1269,7 @@ namespace RT64 {
                     if (dOff + 4u > 0x1000u || oOff + 4u > 0x1000u) return;
                     const uint32_t *f = fac[idx & 1u];
                     for (uint32_t c = 0; c < 4; ++c) {
-                        dmem[oOff + c] = static_cast<uint8_t>((uint32_t(dmem[dOff + c]) * f[c]) >> 8);
+                        wrGuest8(oOff + c, static_cast<uint8_t>((uint32_t(rdGuest8(dOff + c)) * f[c]) >> 8));
                     }
                     idx++;
                 }
@@ -1208,13 +1279,13 @@ namespace RT64 {
 
         static inline uint32_t calcPointLightAtten(uint32_t lightPosAddr, uint32_t vtxDmemAddr, uint32_t attenWord) {
             if (lightPosAddr + 6u > NABOO_DMEM_SIZE || vtxDmemAddr + 6u > NABOO_DMEM_SIZE) return 0;
-            const int32_t x1 = rds16LE(lightPosAddr + 0);
-            const int32_t y1 = rds16LE(lightPosAddr + 2);
-            const int32_t z1 = rds16LE(lightPosAddr + 4);
+            const int32_t x1 = rdsGuest16(lightPosAddr + 0);
+            const int32_t y1 = rdsGuest16(lightPosAddr + 2);
+            const int32_t z1 = rdsGuest16(lightPosAddr + 4);
             // Retail ov_1b:1e24 / ov_21:1e7c (vsub): signed 16-bit saturating delta.
-            const int32_t dx = std::clamp(int32_t(rds16LE(vtxDmemAddr + 0)) - x1, -32768, 32767);
-            const int32_t dy = std::clamp(int32_t(rds16LE(vtxDmemAddr + 2)) - y1, -32768, 32767);
-            const int32_t dz = std::clamp(int32_t(rds16LE(vtxDmemAddr + 4)) - z1, -32768, 32767);
+            const int32_t dx = std::clamp(int32_t(rdsGuest16(vtxDmemAddr + 0)) - x1, -32768, 32767);
+            const int32_t dy = std::clamp(int32_t(rdsGuest16(vtxDmemAddr + 2)) - y1, -32768, 32767);
+            const int32_t dz = std::clamp(int32_t(rdsGuest16(vtxDmemAddr + 4)) - z1, -32768, 32767);
             // Retail ov_1b:1e2c-1e68 / ov_21:1e84-1ec4: dist2 high 16 bits saturate at +32767.
             const uint64_t rawDist2 = uint64_t(int64_t(dx) * dx) +
                                       uint64_t(int64_t(dy) * dy) +
@@ -1266,11 +1337,11 @@ namespace RT64 {
 
             while (true) {
                 if (lightAddr + 8u > 0x1000u) break;
-                const uint32_t lR = dmem[lightAddr + 0];
-                const uint32_t lG = dmem[lightAddr + 1];
-                const uint32_t lB = dmem[lightAddr + 2];
-                const uint8_t lType = dmem[lightAddr + 3];
-                const uint32_t lAtten = rd32LE(lightAddr + 4);
+                const uint32_t lR = rdGuest8(lightAddr + 0);
+                const uint32_t lG = rdGuest8(lightAddr + 1);
+                const uint32_t lB = rdGuest8(lightAddr + 2);
+                const uint8_t lType = rdGuest8(lightAddr + 3);
+                const uint32_t lAtten = rdGuest32(lightAddr + 4);
 
                 if (lType == 0) {
                     for (uint32_t i = 0; i < pairCount * 2u; ++i) {
@@ -1278,10 +1349,10 @@ namespace RT64 {
                         const uint32_t oOff = 0xD40u + i * 4u;
                         if (dOff + 4u > 0x1000u || oOff + 4u > 0x1000u) break;
                         const uint32_t *f = fac[i & 1u];
-                        dmem[oOff + 0] = static_cast<uint8_t>(std::min(((uint32_t(dmem[dOff + 0]) * f[0] * lR) >> 16) + dmem[oOff + 0], 0xFFu));
-                        dmem[oOff + 1] = static_cast<uint8_t>(std::min(((uint32_t(dmem[dOff + 1]) * f[1] * lG) >> 16) + dmem[oOff + 1], 0xFFu));
-                        dmem[oOff + 2] = static_cast<uint8_t>(std::min(((uint32_t(dmem[dOff + 2]) * f[2] * lB) >> 16) + dmem[oOff + 2], 0xFFu));
-                        dmem[oOff + 3] = static_cast<uint8_t>((uint32_t(dmem[dOff + 3]) * f[3]) >> 8);
+                        wrGuest8(oOff + 0, static_cast<uint8_t>(std::min(((uint32_t(rdGuest8(dOff + 0)) * f[0] * lR) >> 16) + rdGuest8(oOff + 0), 0xFFu)));
+                        wrGuest8(oOff + 1, static_cast<uint8_t>(std::min(((uint32_t(rdGuest8(dOff + 1)) * f[1] * lG) >> 16) + rdGuest8(oOff + 1), 0xFFu)));
+                        wrGuest8(oOff + 2, static_cast<uint8_t>(std::min(((uint32_t(rdGuest8(dOff + 2)) * f[2] * lB) >> 16) + rdGuest8(oOff + 2), 0xFFu)));
+                        wrGuest8(oOff + 3, static_cast<uint8_t>((uint32_t(rdGuest8(dOff + 3)) * f[3]) >> 8));
                     }
                 } else {
                     const uint64_t boneMask = uint64_t(rd32(0x5B0)) | (uint64_t(rd32(0x5B4)) << 32);
@@ -1290,30 +1361,30 @@ namespace RT64 {
                         const uint32_t oOff = 0xD40u + i * 4u;
                         if (dOff + 4u > 0x1000u || oOff + 4u > 0x1000u || 0x380u + i >= 0x1000u) break;
                         const uint32_t lightPosAddr = ((boneMask >> i) & 1ULL) ? (lightAddr - 0x08u) : (lightAddr - 0x10u);
-                        const uint32_t vtxDmemAddr = (0x170u + uint32_t(dmem[0x380u + i])) & 0xFFCu;
+                        const uint32_t vtxDmemAddr = (0x170u + uint32_t(rdGuest8(0x380u + i))) & 0xFFCu;
                         const uint32_t P1 = calcPointLightAtten(lightPosAddr, vtxDmemAddr, lAtten);
 
                         uint32_t D = (lR * P1) >> 16;
                         uint32_t E = (lG * P1) >> 16;
                         uint32_t F = (lB * P1) >> 16;
                         const uint32_t *f = fac[i & 1u];
-                        const uint32_t A = (f[3] * uint32_t(dmem[dOff + 3])) >> 8;
+                        const uint32_t A = (f[3] * uint32_t(rdGuest8(dOff + 3))) >> 8;
 
                         if (lType == 4) {
                             // Retail ov_21:1ef8 (vadd): direct additive unmodulated point light.
-                            dmem[oOff + 0] = static_cast<uint8_t>(std::min(uint32_t(dmem[oOff + 0]) + D, 0xFFu));
-                            dmem[oOff + 1] = static_cast<uint8_t>(std::min(uint32_t(dmem[oOff + 1]) + E, 0xFFu));
-                            dmem[oOff + 2] = static_cast<uint8_t>(std::min(uint32_t(dmem[oOff + 2]) + F, 0xFFu));
-                            dmem[oOff + 3] = static_cast<uint8_t>(A);
+                            wrGuest8(oOff + 0, static_cast<uint8_t>(std::min(uint32_t(rdGuest8(oOff + 0)) + D, 0xFFu)));
+                            wrGuest8(oOff + 1, static_cast<uint8_t>(std::min(uint32_t(rdGuest8(oOff + 1)) + E, 0xFFu)));
+                            wrGuest8(oOff + 2, static_cast<uint8_t>(std::min(uint32_t(rdGuest8(oOff + 2)) + F, 0xFFu)));
+                            wrGuest8(oOff + 3, static_cast<uint8_t>(A));
                         } else {
                             // Retail ov_21:1efc-1f00 (vmulf + vmadh): modulated point light accumulate.
-                            const uint32_t addR = (D * uint32_t(dmem[dOff + 0]) * f[0] + 0x8000u) >> 16;
-                            const uint32_t addG = (E * uint32_t(dmem[dOff + 1]) * f[1] + 0x8000u) >> 16;
-                            const uint32_t addB = (F * uint32_t(dmem[dOff + 2]) * f[2] + 0x8000u) >> 16;
-                            dmem[oOff + 0] = static_cast<uint8_t>(std::min(uint32_t(dmem[oOff + 0]) + addR, 0xFFu));
-                            dmem[oOff + 1] = static_cast<uint8_t>(std::min(uint32_t(dmem[oOff + 1]) + addG, 0xFFu));
-                            dmem[oOff + 2] = static_cast<uint8_t>(std::min(uint32_t(dmem[oOff + 2]) + addB, 0xFFu));
-                            dmem[oOff + 3] = static_cast<uint8_t>(A);
+                            const uint32_t addR = (D * uint32_t(rdGuest8(dOff + 0)) * f[0] + 0x8000u) >> 16;
+                            const uint32_t addG = (E * uint32_t(rdGuest8(dOff + 1)) * f[1] + 0x8000u) >> 16;
+                            const uint32_t addB = (F * uint32_t(rdGuest8(dOff + 2)) * f[2] + 0x8000u) >> 16;
+                            wrGuest8(oOff + 0, static_cast<uint8_t>(std::min(uint32_t(rdGuest8(oOff + 0)) + addR, 0xFFu)));
+                            wrGuest8(oOff + 1, static_cast<uint8_t>(std::min(uint32_t(rdGuest8(oOff + 1)) + addG, 0xFFu)));
+                            wrGuest8(oOff + 2, static_cast<uint8_t>(std::min(uint32_t(rdGuest8(oOff + 2)) + addB, 0xFFu)));
+                            wrGuest8(oOff + 3, static_cast<uint8_t>(A));
                         }
                     }
                 }
@@ -1330,7 +1401,7 @@ namespace RT64 {
                         for (uint32_t i = 0; i < count; ++i) {
                             const uint32_t oOff = 0xD40u + i * 4u;
                             for (uint32_t c = 0; c < 4; ++c) {
-                                dmem[oOff + c] = static_cast<uint8_t>((uint32_t(dmem[oOff + c]) * pf[c]) >> 8);
+                                wrGuest8(oOff + c, static_cast<uint8_t>((uint32_t(rdGuest8(oOff + c)) * pf[c]) >> 8));
                             }
                         }
                     }
@@ -1364,11 +1435,11 @@ namespace RT64 {
 
             while (true) {
                 if (lightAddr + 8u > 0x1000u) break;
-                const uint32_t lR = dmem[lightAddr + 0];
-                const uint32_t lG = dmem[lightAddr + 1];
-                const uint32_t lB = dmem[lightAddr + 2];
-                const uint8_t lType = dmem[lightAddr + 3];
-                const uint32_t lAtten = rd32LE(lightAddr + 4);
+                const uint32_t lR = rdGuest8(lightAddr + 0);
+                const uint32_t lG = rdGuest8(lightAddr + 1);
+                const uint32_t lB = rdGuest8(lightAddr + 2);
+                const uint8_t lType = rdGuest8(lightAddr + 3);
+                const uint32_t lAtten = rdGuest32(lightAddr + 4);
 
                 if (lType == 0) {
                     // Ambient light
@@ -1377,10 +1448,10 @@ namespace RT64 {
                         const uint32_t oOff = 0xD40u + i * 4u;
                         if (dOff + 4u > 0x1000u || oOff + 4u > 0x1000u) break;
                         const uint32_t *f = fac[i & 1u];
-                        dmem[oOff + 0] = static_cast<uint8_t>(std::min(((uint32_t(dmem[dOff + 0]) * f[0] * lR) >> 16) + dmem[oOff + 0], 0xFFu));
-                        dmem[oOff + 1] = static_cast<uint8_t>(std::min(((uint32_t(dmem[dOff + 1]) * f[1] * lG) >> 16) + dmem[oOff + 1], 0xFFu));
-                        dmem[oOff + 2] = static_cast<uint8_t>(std::min(((uint32_t(dmem[dOff + 2]) * f[2] * lB) >> 16) + dmem[oOff + 2], 0xFFu));
-                        dmem[oOff + 3] = static_cast<uint8_t>((uint32_t(dmem[dOff + 3]) * f[3]) >> 8);
+                        wrGuest8(oOff + 0, static_cast<uint8_t>(std::min(((uint32_t(rdGuest8(dOff + 0)) * f[0] * lR) >> 16) + rdGuest8(oOff + 0), 0xFFu)));
+                        wrGuest8(oOff + 1, static_cast<uint8_t>(std::min(((uint32_t(rdGuest8(dOff + 1)) * f[1] * lG) >> 16) + rdGuest8(oOff + 1), 0xFFu)));
+                        wrGuest8(oOff + 2, static_cast<uint8_t>(std::min(((uint32_t(rdGuest8(dOff + 2)) * f[2] * lB) >> 16) + rdGuest8(oOff + 2), 0xFFu)));
+                        wrGuest8(oOff + 3, static_cast<uint8_t>((uint32_t(rdGuest8(dOff + 3)) * f[3]) >> 8));
                     }
                 } else if (lType == 1) {
                     // Directional light
@@ -1391,26 +1462,26 @@ namespace RT64 {
                         const uint32_t nOff = 0x380u + i * 4u;
                         if (dOff + 4u > 0x1000u || oOff + 4u > 0x1000u || nOff + 4u > 0x1000u) break;
                         const uint32_t dirAddr = ((boneMask >> i) & 1ULL) ? (lightAddr - 0x08u) : (lightAddr - 0x10u);
-                        const int32_t lx = rds16LE(dirAddr + 0);
-                        const int32_t ly = rds16LE(dirAddr + 2);
-                        const int32_t lz = rds16LE(dirAddr + 4);
-                        const int32_t nx = static_cast<int8_t>(dmem[nOff + 0]);
-                        const int32_t ny = static_cast<int8_t>(dmem[nOff + 1]);
-                        const int32_t nz = static_cast<int8_t>(dmem[nOff + 2]);
+                        const int32_t lx = rdsGuest16(dirAddr + 0);
+                        const int32_t ly = rdsGuest16(dirAddr + 2);
+                        const int32_t lz = rdsGuest16(dirAddr + 4);
+                        const int32_t nx = static_cast<int8_t>(rdGuest8(nOff + 0));
+                        const int32_t ny = static_cast<int8_t>(rdGuest8(nOff + 1));
+                        const int32_t nz = static_cast<int8_t>(rdGuest8(nOff + 2));
                         uint32_t I = static_cast<uint32_t>(((lx * nx + ly * ny + lz * nz) >> 8) & 0xFFFF);
                         if ((I & 0x8000u) != 0) I = 0;
                         const uint32_t D = (lR * I) >> 8;
                         const uint32_t E = (lG * I) >> 8;
                         const uint32_t F = (lB * I) >> 8;
                         const uint32_t *f = fac[i & 1u];
-                        const uint32_t G = f[0] * uint32_t(dmem[dOff + 0]);
-                        const uint32_t H = f[1] * uint32_t(dmem[dOff + 1]);
-                        const uint32_t J = f[2] * uint32_t(dmem[dOff + 2]);
-                        const uint32_t K = f[3] * uint32_t(dmem[dOff + 3]);
-                        dmem[oOff + 0] = static_cast<uint8_t>(std::min(uint32_t(dmem[oOff + 0]) + ((D * G) >> 22), 0xFFu));
-                        dmem[oOff + 1] = static_cast<uint8_t>(std::min(uint32_t(dmem[oOff + 1]) + ((E * H) >> 22), 0xFFu));
-                        dmem[oOff + 2] = static_cast<uint8_t>(std::min(uint32_t(dmem[oOff + 2]) + ((F * J) >> 22), 0xFFu));
-                        dmem[oOff + 3] = static_cast<uint8_t>(K >> 8);
+                        const uint32_t G = f[0] * uint32_t(rdGuest8(dOff + 0));
+                        const uint32_t H = f[1] * uint32_t(rdGuest8(dOff + 1));
+                        const uint32_t J = f[2] * uint32_t(rdGuest8(dOff + 2));
+                        const uint32_t K = f[3] * uint32_t(rdGuest8(dOff + 3));
+                        wrGuest8(oOff + 0, static_cast<uint8_t>(std::min(uint32_t(rdGuest8(oOff + 0)) + ((D * G) >> 22), 0xFFu)));
+                        wrGuest8(oOff + 1, static_cast<uint8_t>(std::min(uint32_t(rdGuest8(oOff + 1)) + ((E * H) >> 22), 0xFFu)));
+                        wrGuest8(oOff + 2, static_cast<uint8_t>(std::min(uint32_t(rdGuest8(oOff + 2)) + ((F * J) >> 22), 0xFFu)));
+                        wrGuest8(oOff + 3, static_cast<uint8_t>(K >> 8));
                     }
                 } else {
                     // Point light
@@ -1420,15 +1491,15 @@ namespace RT64 {
                         const uint32_t oOff = 0xD40u + i * 4u;
                         const uint32_t nOff = 0x380u + i * 4u;
                         if (dOff + 4u > 0x1000u || oOff + 4u > 0x1000u || nOff + 4u > 0x1000u) break;
-                        const uint32_t vtxDmemAddr = (0x170u + uint32_t(dmem[nOff + 3])) & 0xFFCu;
+                        const uint32_t vtxDmemAddr = (0x170u + uint32_t(rdGuest8(nOff + 3))) & 0xFFCu;
                         const uint32_t P1 = calcPointLightAtten(lightPosAddr, vtxDmemAddr, lAtten);
                         const uint32_t *f = fac[i & 1u];
                         const uint32_t lightRGB[3] = { lR, lG, lB };
                         for (uint32_t c = 0; c < 3; ++c) {
-                            const uint32_t add = ((((lightRGB[c] * P1) >> 16) * uint32_t(dmem[dOff + c]) * f[c] + 0x8000u) >> 16);
-                            dmem[oOff + c] = static_cast<uint8_t>(std::min(add + uint32_t(dmem[oOff + c]), 0xFFu));
+                            const uint32_t add = ((((lightRGB[c] * P1) >> 16) * uint32_t(rdGuest8(dOff + c)) * f[c] + 0x8000u) >> 16);
+                            wrGuest8(oOff + c, static_cast<uint8_t>(std::min(add + uint32_t(rdGuest8(oOff + c)), 0xFFu)));
                         }
-                        dmem[oOff + 3] = static_cast<uint8_t>((uint32_t(dmem[dOff + 3]) * f[3]) >> 8);
+                        wrGuest8(oOff + 3, static_cast<uint8_t>((uint32_t(rdGuest8(dOff + 3)) * f[3]) >> 8));
                     }
                 }
 
@@ -1442,12 +1513,17 @@ namespace RT64 {
             }
         }
 
-        static void setViewportNativeLE(State *state, uint32_t w1) {
+        static void setViewport(State *state, uint32_t w1) {
             const uint32_t phys = w1 & 0xFFFFFFu;
             if (phys + 16u > RDRAMSize) return;
-            const int16_t *vp = reinterpret_cast<const int16_t *>(state->fromRDRAM(phys));
-            const int16_t sx = vp[0], sy = vp[1], sz = vp[2];
-            const int16_t tx = vp[4], ty = vp[5], tz = vp[6];
+            const int16_t sx = rdsGuest16RDRAM(state, phys + 0);
+            const int16_t sy = rdsGuest16RDRAM(state, phys + 2);
+            const int16_t sz = rdsGuest16RDRAM(state, phys + 4);
+            const int16_t sp = rdsGuest16RDRAM(state, phys + 6);
+            const int16_t tx = rdsGuest16RDRAM(state, phys + 8);
+            const int16_t ty = rdsGuest16RDRAM(state, phys + 10);
+            const int16_t tz = rdsGuest16RDRAM(state, phys + 12);
+            const int16_t tp = rdsGuest16RDRAM(state, phys + 14);
             interop::RSPViewport &viewport = state->rsp->viewportStack[state->rsp->viewportStackSize - 1];
             viewport.scale.x = float(sx) / 4.0f;
             viewport.scale.y = float(sy) / 4.0f;
@@ -1457,9 +1533,9 @@ namespace RT64 {
             viewport.translate.z = float(tz) / 1024.0f;
             state->rsp->viewportChanged = true;
             wr32(0x130, (uint32_t(uint16_t(sx)) << 16) | uint16_t(sy));
-            wr32(0x134, (uint32_t(uint16_t(sz)) << 16) | uint16_t(vp[3]));
+            wr32(0x134, (uint32_t(uint16_t(sz)) << 16) | uint16_t(sp));
             wr32(0x138, (uint32_t(uint16_t(tx)) << 16) | uint16_t(ty));
-            wr32(0x13C, (uint32_t(uint16_t(tz)) << 16) | uint16_t(vp[7]));
+            wr32(0x13C, (uint32_t(uint16_t(tz)) << 16) | uint16_t(tp));
         }
 
         void moveMem(State *state, DisplayList **dl) {
@@ -1478,7 +1554,7 @@ namespace RT64 {
             switch (static_cast<NabooMoveMemSub>(sub)) {
             case NABOO_MM_MATRIX_VP:
                 if (w0 == NABOO_CMD_MOVEMEM_VP) {
-                    setViewportNativeLE(state, w1);
+                    setViewport(state, w1);
                 } else if (w0 == NABOO_CMD_MOVEMEM_MTX_MAIN) {
                     const uint32_t phys = w1 & 0xFFFFFFu;
                     if (phys + 64u <= RDRAMSize) {
@@ -1570,9 +1646,9 @@ namespace RT64 {
         // ---- F5INDI_CalcST & Triangle submission (0xB4 TRI2, 0xBF TRI1) ----
 
         static void calcST(const uint32_t *params, uint32_t num, uint32_t outST[4]) {
-            const int16_t subX = rds16LE(0x0F0);
-            const int16_t subY = rds16LE(0x0F2);
-            const int16_t subZ = rds16LE(0x0F4);
+            const int16_t subX = rdsGuest16(0x0F0);
+            const int16_t subY = rdsGuest16(0x0F2);
+            const int16_t subZ = rdsGuest16(0x0F4);
             const uint16_t mulS = rd16(0x0EC);
             const uint16_t mulT = rd16(0x0EE);
 
@@ -1580,9 +1656,9 @@ namespace RT64 {
                 const uint32_t idx = params[i + 4] & 0xFFu;
                 const uint32_t off = (0x170u + idx) & 0xFFEu;
                 if (off + 6u > 0x1000u) { outST[i] = 0; continue; }
-                const int64_t X = rds16LE(off + 0);
-                const int64_t Y = rds16LE(off + 2);
-                const int64_t Z = rds16LE(off + 4);
+                const int64_t X = rdsGuest16(off + 0);
+                const int64_t Y = rdsGuest16(off + 2);
+                const int64_t Z = rdsGuest16(off + 4);
                 // Retail ov_2a (1db4-1dd8): compute s16.16 product/sub in int64_t
                 // to avoid signed 32-bit overflow UB, then wrap to s16.16.
                 const int64_t X1 = X * int64_t(mtxStAdjust[0]) + Y * int64_t(mtxStAdjust[4]) +
@@ -1712,10 +1788,10 @@ namespace RT64 {
                 const uint32_t cAddr = 0xD40u + colOff[i];
                 uint8_t r = 0xFF, g = 0xFF, b = 0xFF, a = 0xFF;
                 if (cAddr + 4u <= 0x1000u) {
-                    r = dmem[cAddr + 0];
-                    g = dmem[cAddr + 1];
-                    b = dmem[cAddr + 2];
-                    a = dmem[cAddr + 3];
+                    r = rdGuest8(cAddr + 0);
+                    g = rdGuest8(cAddr + 1);
+                    b = rdGuest8(cAddr + 2);
+                    a = rdGuest8(cAddr + 3);
                 }
                 float s = 0.0f, t = 0.0f;
                 if (useTex && stSrc != nullptr) {
@@ -1847,17 +1923,16 @@ namespace RT64 {
 
         static uint32_t texrectGenVertexMask(State *state, uint32_t mask, uint32_t limAddr, uint32_t vtxPhys) {
             if (limAddr + 16u > 0x1000u || vtxPhys + 256u > RDRAMSize) return mask;
-            const int16_t XL = rds16LE(limAddr + 0);
-            const int16_t YL = rds16LE(limAddr + 2);
-            const int16_t ZL = rds16LE(limAddr + 4);
-            const int16_t XR = rds16LE(limAddr + 8);
-            const int16_t YR = rds16LE(limAddr + 10);
-            const int16_t ZR = rds16LE(limAddr + 12);
-            const int16_t *verts = reinterpret_cast<const int16_t *>(state->fromRDRAM(vtxPhys));
+            const int16_t XL = rdsGuest16(limAddr + 0);
+            const int16_t YL = rdsGuest16(limAddr + 2);
+            const int16_t ZL = rdsGuest16(limAddr + 4);
+            const int16_t XR = rdsGuest16(limAddr + 8);
+            const int16_t YR = rdsGuest16(limAddr + 10);
+            const int16_t ZR = rdsGuest16(limAddr + 12);
             for (uint32_t i = 0; i < 32; ++i) {
-                const int16_t x = verts[i * 4 + 0];
-                const int16_t y = verts[i * 4 + 1];
-                const int16_t z = verts[i * 4 + 2];
+                const int16_t x = rdsGuest16RDRAM(state, vtxPhys + i * 8u + 0u);
+                const int16_t y = rdsGuest16RDRAM(state, vtxPhys + i * 8u + 2u);
+                const int16_t z = rdsGuest16RDRAM(state, vtxPhys + i * 8u + 4u);
                 // Retail ov_24:1db0 (vge) & 1db8 (vlt): min <= pos < max.
                 if (x >= XL && x < XR && y >= YL && y < YR && z >= ZL && z < ZR) {
                     mask &= ~(1u << i);
@@ -1912,8 +1987,6 @@ namespace RT64 {
             uint32_t vtxPhys = params[2] & 0xFFFFFFu;
             for (; count > 0; --count, vtxPhys = (vtxPhys + 0x100u) & 0xFFFFFFu) {
                 if (vtxPhys + 0x100u > RDRAMSize) break;
-                const uint8_t *rawVerts = state->fromRDRAM(vtxPhys);
-                const int16_t *verts = reinterpret_cast<const int16_t *>(rawVerts);
                 uint32_t K = params[8];
                 uint32_t B = params[9] & 0xFFu;
                 for (uint32_t b = 0; b < B; ++b) {
@@ -1924,15 +1997,15 @@ namespace RT64 {
                     K >>= 1;
                     if (bit == 0) continue;
 
-                    const int16_t vx16 = static_cast<int16_t>(uint16_t(verts[i * 4 + 0]) + x0);
-                    const int16_t vy16 = static_cast<int16_t>(uint16_t(verts[i * 4 + 1]) + y0);
-                    const int16_t vz16 = static_cast<int16_t>(uint16_t(verts[i * 4 + 2]) + z0);
+                    const int16_t vx16 = static_cast<int16_t>(uint16_t(rdsGuest16RDRAM(state, vtxPhys + i * 8u + 0u)) + x0);
+                    const int16_t vy16 = static_cast<int16_t>(uint16_t(rdsGuest16RDRAM(state, vtxPhys + i * 8u + 2u)) + y0);
+                    const int16_t vz16 = static_cast<int16_t>(uint16_t(rdsGuest16RDRAM(state, vtxPhys + i * 8u + 4u)) + z0);
                     const float vx = offsetFolded ? (float(vx16) - float(sx0)) : float(vx16);
                     const float vy = offsetFolded ? (float(vy16) - float(sy0)) : float(vy16);
                     const float vz = offsetFolded ? (float(vz16) - float(sz0)) : float(vz16);
                     // Retail ov_24:1e64 (byte +6 = size index in 0x480) & 1f3c (byte +7 = color index in 0x380).
-                    const uint8_t sizeIdx = rawVerts[i * 8 + 6];
-                    const uint8_t colIdx  = rawVerts[i * 8 + 7];
+                    const uint8_t sizeIdx = rdGuest8RDRAM(state, vtxPhys + i * 8u + 6u);
+                    const uint8_t colIdx  = rdGuest8RDRAM(state, vtxPhys + i * 8u + 7u);
                     const hlslpp::float4 tfPos = hlslpp::mul(hlslpp::float4(vx, vy, vz, 1.0f), state->rsp->modelViewProjMatrix);
                     if (tfPos.w <= 0.0f) continue;
                     const float invWf = 1.0f / tfPos.w;
@@ -1949,11 +2022,11 @@ namespace RT64 {
                     const uint32_t w_i = std::max(1u, static_cast<uint32_t>(tfPos.w));
                     const uint32_t inv_w = 0xFFFFFFFFu / w_i;
 
-                    // DMEM 0x480 holds Rs3dLoUvPair {s16 u, s16 v} (native-LE u16 pair).
+                    // DMEM 0x480 holds Rs3dLoUvPair {s16 u, s16 v}.
                     const uint32_t sizeAddr = NABOO_DMEM_SIZE_LUT + uint32_t(sizeIdx);
                     if (sizeAddr + 4u > NABOO_DMEM_SIZE) continue;
-                    const uint32_t A = rd16LE(sizeAddr + 0);
-                    const uint32_t C = rd16LE(sizeAddr + 2);
+                    const uint32_t A = rdGuest16(sizeAddr + 0);
+                    const uint32_t C = rdGuest16(sizeAddr + 2);
 
                     uint64_t offset_x_i = (((xScale * inv_w) >> 32) * A) >> 32;
                     offset_x_i = std::clamp(offset_x_i, uint64_t(4), uint64_t(std::max(4u, maxX)));
@@ -1989,11 +2062,10 @@ namespace RT64 {
 
                     const uint32_t colAddr = NABOO_DMEM_COLOR_LUT + uint32_t(colIdx);
                     if (colAddr + 4u <= NABOO_DMEM_SIZE) {
-                        // DMEM 0x380 particle palette is raw linear {R,G,B,A} bytes.
-                        const uint32_t r = (uint32_t(dmem[colAddr + 0]) * ((colorScale >> 24) & 0xFFu)) >> 8;
-                        const uint32_t g = (uint32_t(dmem[colAddr + 1]) * ((colorScale >> 16) & 0xFFu)) >> 8;
-                        const uint32_t b = (uint32_t(dmem[colAddr + 2]) * ((colorScale >> 8)  & 0xFFu)) >> 8;
-                        const uint32_t a = (uint32_t(dmem[colAddr + 3]) * ( colorScale        & 0xFFu)) >> 8;
+                        const uint32_t r = (uint32_t(rdGuest8(colAddr + 0)) * ((colorScale >> 24) & 0xFFu)) >> 8;
+                        const uint32_t g = (uint32_t(rdGuest8(colAddr + 1)) * ((colorScale >> 16) & 0xFFu)) >> 8;
+                        const uint32_t b = (uint32_t(rdGuest8(colAddr + 2)) * ((colorScale >> 8)  & 0xFFu)) >> 8;
+                        const uint32_t a = (uint32_t(rdGuest8(colAddr + 3)) * ( colorScale        & 0xFFu)) >> 8;
                         state->rdp->setPrimColor(0, 0, (r << 24) | (g << 16) | (b << 8) | a);
                     }
 
@@ -2037,30 +2109,30 @@ namespace RT64 {
                 if (((L >> count) & 1u) == 0) continue;
 
                 // Retail ov_27:1dfc-1e04 (lsv + vmadm): lightAddr+2 age rate is signed s16.
-                const uint32_t ageStep = static_cast<uint32_t>(int32_t(rds16LE(lightAddr + 2)) * int32_t(corrector));
-                uint16_t F = static_cast<uint16_t>((((uint32_t(rd16LE(lightAddr + 0)) << 12) + ageStep) << 4) >> 16);
+                const uint32_t ageStep = static_cast<uint32_t>(int32_t(rdsGuest16(lightAddr + 2)) * int32_t(corrector));
+                uint16_t F = static_cast<uint16_t>((((uint32_t(rdGuest16(lightAddr + 0)) << 12) + ageStep) << 4) >> 16);
                 bool endCycle = false;
                 if ((M & NABOO_PARTICLE_FREEZE_AGE) == 0) {
                     int16_t F1;
                     int guard = 0;
                     do {
-                        F = static_cast<uint16_t>((((uint32_t(rd16LE(lightAddr + 0)) << 12) + ageStep) << 4) >> 16);
+                        F = static_cast<uint16_t>((((uint32_t(rdGuest16(lightAddr + 0)) << 12) + ageStep) << 4) >> 16);
                         F1 = static_cast<int16_t>(F + 0xF000u);
                         if (F1 < 0) {
-                            wr16LE(lightAddr + 0, F);
+                            wrGuest16(lightAddr + 0, F);
                             // Retail ov_27:1e7c (byte +6 = size index) & 1e8c (byte +7 = color index).
                             const uint8_t idxByte = static_cast<uint8_t>((F >> 4) & 0xFCu);
-                            if ((M & NABOO_PARTICLE_SIZE_IDX) != 0) dmem[vtxAddr + 6] = idxByte;
-                            if ((M & NABOO_PARTICLE_COLOR_IDX) != 0) dmem[vtxAddr + 7] = idxByte;
+                            if ((M & NABOO_PARTICLE_SIZE_IDX) != 0) wrGuest8(vtxAddr + 6, idxByte);
+                            if ((M & NABOO_PARTICLE_COLOR_IDX) != 0) wrGuest8(vtxAddr + 7, idxByte);
                         } else {
-                            wr16LE(lightAddr + 0, 0);
+                            wrGuest16(lightAddr + 0, 0);
                             if ((M & NABOO_PARTICLE_RESPAWN) != 0) {
                                 // Retail ov_27:1e34-1e54: shifts are cumulative (0, >>3, >>9) + lane 3 offset.
                                 const uint32_t c = (particleClock * 1664525u + count * 1013904223u);
-                                wr16LE(vtxAddr + 0, uint16_t((c & rd16LE(NABOO_DMEM_RAND_MASK + 0)) + rd16LE(NABOO_DMEM_RAND_OFF + 0)));
-                                wr16LE(vtxAddr + 2, uint16_t(((c >> 3) & rd16LE(NABOO_DMEM_RAND_MASK + 2)) + rd16LE(NABOO_DMEM_RAND_OFF + 2)));
-                                wr16LE(vtxAddr + 4, uint16_t(((c >> 9) & rd16LE(NABOO_DMEM_RAND_MASK + 4)) + rd16LE(NABOO_DMEM_RAND_OFF + 4)));
-                                wr16LE(vtxAddr + 6, uint16_t((rd16LE(vtxAddr + 6) & rd16LE(NABOO_DMEM_RAND_MASK + 6)) + rd16LE(NABOO_DMEM_RAND_OFF + 6)));
+                                wrGuest16(vtxAddr + 0, uint16_t((c & rdGuest16(NABOO_DMEM_RAND_MASK + 0)) + rdGuest16(NABOO_DMEM_RAND_OFF + 0)));
+                                wrGuest16(vtxAddr + 2, uint16_t(((c >> 3) & rdGuest16(NABOO_DMEM_RAND_MASK + 2)) + rdGuest16(NABOO_DMEM_RAND_OFF + 2)));
+                                wrGuest16(vtxAddr + 4, uint16_t(((c >> 9) & rdGuest16(NABOO_DMEM_RAND_MASK + 4)) + rdGuest16(NABOO_DMEM_RAND_OFF + 4)));
+                                wrGuest16(vtxAddr + 6, uint16_t((rdGuest16(vtxAddr + 6) & rdGuest16(NABOO_DMEM_RAND_MASK + 6)) + rdGuest16(NABOO_DMEM_RAND_OFF + 6)));
                             } else {
                                 Q |= (1u << count);
                                 endCycle = true;
@@ -2070,29 +2142,29 @@ namespace RT64 {
                     } while (F1 >= 0 && ++guard < 8);
                 }
                 if (!endCycle) {
-                    uint32_t X = (uint32_t(uint16_t(rds16LE(vtxAddr + 0))) << 12) + uint32_t(int32_t(int16_t(params[4] >> 16)) * int32_t(corrector));
-                    uint32_t Y = (uint32_t(uint16_t(rds16LE(vtxAddr + 2))) << 12) + uint32_t(int32_t(int16_t(params[4] & 0xFFFFu)) * int32_t(corrector));
-                    uint32_t Z = (uint32_t(uint16_t(rds16LE(vtxAddr + 4))) << 12) + uint32_t(int32_t(int16_t(params[5] >> 16)) * int32_t(corrector));
+                    uint32_t X = (uint32_t(uint16_t(rdsGuest16(vtxAddr + 0))) << 12) + uint32_t(int32_t(int16_t(params[4] >> 16)) * int32_t(corrector));
+                    uint32_t Y = (uint32_t(uint16_t(rdsGuest16(vtxAddr + 2))) << 12) + uint32_t(int32_t(int16_t(params[4] & 0xFFFFu)) * int32_t(corrector));
+                    uint32_t Z = (uint32_t(uint16_t(rdsGuest16(vtxAddr + 4))) << 12) + uint32_t(int32_t(int16_t(params[5] >> 16)) * int32_t(corrector));
                     if ((M & NABOO_PARTICLE_VEL1_MASK) != 0) {
                         uint32_t off = count * 8u;
                         if ((M & NABOO_PARTICLE_VEL1_DIRECT) == 0) {
-                            off = ((M & NABOO_PARTICLE_VEL1_AGE) != 0) ? ((F >> 4) & 0xF8u) : (uint32_t(dmem[lightAddr + 4]) << 3);
+                            off = ((M & NABOO_PARTICLE_VEL1_AGE) != 0) ? ((F >> 4) & 0xF8u) : (uint32_t(rdGuest8(lightAddr + 4)) << 3);
                         }
                         if (NABOO_DMEM_COLOR_LUT + off + 6u <= NABOO_DMEM_SIZE) {
-                            X += uint32_t(int32_t(rds16LE(NABOO_DMEM_COLOR_LUT + off + 0)) * int32_t(corrector));
-                            Y += uint32_t(int32_t(rds16LE(NABOO_DMEM_COLOR_LUT + off + 2)) * int32_t(corrector));
-                            Z += uint32_t(int32_t(rds16LE(NABOO_DMEM_COLOR_LUT + off + 4)) * int32_t(corrector));
+                            X += uint32_t(int32_t(rdsGuest16(NABOO_DMEM_COLOR_LUT + off + 0)) * int32_t(corrector));
+                            Y += uint32_t(int32_t(rdsGuest16(NABOO_DMEM_COLOR_LUT + off + 2)) * int32_t(corrector));
+                            Z += uint32_t(int32_t(rdsGuest16(NABOO_DMEM_COLOR_LUT + off + 4)) * int32_t(corrector));
                         }
                     }
                     if ((M & NABOO_PARTICLE_VEL2_MASK) != 0) {
                         uint32_t off = count * 8u;
                         if ((M & NABOO_PARTICLE_VEL2_DIRECT) == 0) {
-                            off = ((M & NABOO_PARTICLE_VEL2_AGE) != 0) ? ((F >> 4) & 0xF8u) : (uint32_t(dmem[lightAddr + 5]) << 3);
+                            off = ((M & NABOO_PARTICLE_VEL2_AGE) != 0) ? ((F >> 4) & 0xF8u) : (uint32_t(rdGuest8(lightAddr + 5)) << 3);
                         }
                         if (NABOO_DMEM_SIZE_LUT + off + 6u <= NABOO_DMEM_SIZE) {
-                            X += uint32_t(int32_t(rds16LE(NABOO_DMEM_SIZE_LUT + off + 0)) * int32_t(corrector));
-                            Y += uint32_t(int32_t(rds16LE(NABOO_DMEM_SIZE_LUT + off + 2)) * int32_t(corrector));
-                            Z += uint32_t(int32_t(rds16LE(NABOO_DMEM_SIZE_LUT + off + 4)) * int32_t(corrector));
+                            X += uint32_t(int32_t(rdsGuest16(NABOO_DMEM_SIZE_LUT + off + 0)) * int32_t(corrector));
+                            Y += uint32_t(int32_t(rdsGuest16(NABOO_DMEM_SIZE_LUT + off + 2)) * int32_t(corrector));
+                            Z += uint32_t(int32_t(rdsGuest16(NABOO_DMEM_SIZE_LUT + off + 4)) * int32_t(corrector));
                         }
                     }
                     int16_t nx = static_cast<int16_t>((X << 4) >> 16);
@@ -2101,8 +2173,8 @@ namespace RT64 {
                     if ((M & NABOO_PARTICLE_WRAP_BOUNDS) != 0) {
                         // Retail ov_27:1d94 (vaddc max) & 1f18-1f2c (vlt/vaddc + vge/vsubc):
                         // 16-bit wrapping bounds into [b, int16_t(b + s)).
-                        const int16_t bx = rds16LE(NABOO_DMEM_WRAP_BASE + 0), by = rds16LE(NABOO_DMEM_WRAP_BASE + 2), bz = rds16LE(NABOO_DMEM_WRAP_BASE + 4);
-                        const int16_t sx = rds16LE(NABOO_DMEM_WRAP_SIZE + 0), sy = rds16LE(NABOO_DMEM_WRAP_SIZE + 2), sz = rds16LE(NABOO_DMEM_WRAP_SIZE + 4);
+                        const int16_t bx = rdsGuest16(NABOO_DMEM_WRAP_BASE + 0), by = rdsGuest16(NABOO_DMEM_WRAP_BASE + 2), bz = rdsGuest16(NABOO_DMEM_WRAP_BASE + 4);
+                        const int16_t sx = rdsGuest16(NABOO_DMEM_WRAP_SIZE + 0), sy = rdsGuest16(NABOO_DMEM_WRAP_SIZE + 2), sz = rdsGuest16(NABOO_DMEM_WRAP_SIZE + 4);
                         const int16_t mx = static_cast<int16_t>(uint16_t(bx) + uint16_t(sx));
                         const int16_t my = static_cast<int16_t>(uint16_t(by) + uint16_t(sy));
                         const int16_t mz = static_cast<int16_t>(uint16_t(bz) + uint16_t(sz));
@@ -2113,9 +2185,9 @@ namespace RT64 {
                         if (nz < bz) nz = static_cast<int16_t>(uint16_t(nz) + uint16_t(sz));
                         if (nz >= mz) nz = static_cast<int16_t>(uint16_t(nz) - uint16_t(sz));
                     }
-                    wr16LE(vtxAddr + 0, uint16_t(nx));
-                    wr16LE(vtxAddr + 2, uint16_t(ny));
-                    wr16LE(vtxAddr + 4, uint16_t(nz));
+                    wrGuest16(vtxAddr + 0, uint16_t(nx));
+                    wrGuest16(vtxAddr + 2, uint16_t(ny));
+                    wrGuest16(vtxAddr + 4, uint16_t(nz));
                 }
             }
 
@@ -2208,7 +2280,9 @@ namespace RT64 {
 
             const uint32_t lutPhys = (params[1] >> 8) & NABOO_RDRAM_ADDR_MASK;
             if (lutPhys + NABOO_TERRAIN_LUT_BYTES <= RDRAMSize) {
-                memcpy(terrain.triLut, state->fromRDRAM(lutPhys), NABOO_TERRAIN_LUT_BYTES);
+                for (uint32_t i = 0; i < (NABOO_TERRAIN_LUT_BYTES >> 1); ++i) {
+                    terrain.triLut[i] = rdGuest16RDRAM(state, lutPhys + i * 2u);
+                }
             }
 
             // Camera fractional grid offset in [0, 1) (unsigned 0..65535 -> 0.0..1.0)
@@ -2276,10 +2350,10 @@ namespace RT64 {
             uint8_t rgba[3][4];
             for (int k = 0; k < 3; ++k) {
                 const uint32_t cAddr = (colBase + uint32_t(vIdx[k]) * 4u) & NABOO_DMEM_ADDR_MASK;
-                rgba[k][0] = dmem[cAddr + 0];
-                rgba[k][1] = dmem[cAddr + 1];
-                rgba[k][2] = dmem[cAddr + 2];
-                rgba[k][3] = dmem[cAddr + 3];
+                rgba[k][0] = rdGuest8(cAddr + 0);
+                rgba[k][1] = rdGuest8(cAddr + 1);
+                rgba[k][2] = rdGuest8(cAddr + 2);
+                rgba[k][3] = rdGuest8(cAddr + 3);
             }
 
             uint8_t modeSlot = NABOO_TERRAIN_MODE_BASE;
@@ -2294,9 +2368,9 @@ namespace RT64 {
                     if (aSum != NABOO_WATER_ALPHA_FULL) {
                         modeSlot = NABOO_TERRAIN_MODE_BASE;
                     } else {
-                        const uint8_t a0 = dmem[(NABOO_DMEM_TERRAIN_COL_UNLIT + uint32_t(vIdx[0]) * 4u + 3u) & NABOO_DMEM_ADDR_MASK];
-                        const uint8_t a1 = dmem[(NABOO_DMEM_TERRAIN_COL_UNLIT + uint32_t(vIdx[1]) * 4u + 3u) & NABOO_DMEM_ADDR_MASK];
-                        const uint8_t a2 = dmem[(NABOO_DMEM_TERRAIN_COL_UNLIT + uint32_t(vIdx[2]) * 4u + 3u) & NABOO_DMEM_ADDR_MASK];
+                        const uint8_t a0 = rdGuest8((NABOO_DMEM_TERRAIN_COL_UNLIT + uint32_t(vIdx[0]) * 4u + 3u) & NABOO_DMEM_ADDR_MASK);
+                        const uint8_t a1 = rdGuest8((NABOO_DMEM_TERRAIN_COL_UNLIT + uint32_t(vIdx[1]) * 4u + 3u) & NABOO_DMEM_ADDR_MASK);
+                        const uint8_t a2 = rdGuest8((NABOO_DMEM_TERRAIN_COL_UNLIT + uint32_t(vIdx[2]) * 4u + 3u) & NABOO_DMEM_ADDR_MASK);
                         if (uint32_t(a0) + uint32_t(a1) + uint32_t(a2) == 0) {
                             modeSlot = NABOO_TERRAIN_MODE_WATER_1CYC; // 0xE70 water env-alpha combiner
                         } else {
@@ -2492,9 +2566,9 @@ namespace RT64 {
                             const double th2  = horizT2[r];
                             double ch[4];
                             for (int c = 0; c < 4; ++c) {
-                                const double fine = double(dmem[(rowAddr[r] + c) & NABOO_DMEM_ADDR_MASK]);
-                                const double avg  = 0.5 * (double(dmem[(nb0Addr[r] + c) & NABOO_DMEM_ADDR_MASK]) +
-                                                           double(dmem[(nb1Addr[r] + c) & NABOO_DMEM_ADDR_MASK]));
+                                const double fine = double(rdGuest8((rowAddr[r] + c) & NABOO_DMEM_ADDR_MASK));
+                                const double avg  = 0.5 * (double(rdGuest8((nb0Addr[r] + c) & NABOO_DMEM_ADDR_MASK)) +
+                                                           double(rdGuest8((nb1Addr[r] + c) & NABOO_DMEM_ADDR_MASK)));
                                 ch[c] = fine * (1.0 - t1_m) + avg * t1_m; // 0..255
                             }
                             // Dual-band fog blend (ov_09:1e8c-1e98):
@@ -2531,11 +2605,11 @@ namespace RT64 {
                         const uint32_t dstUnlit = (baseCell + NABOO_TERRAIN_COL_UNLIT_OFF) & NABOO_DMEM_ADDR_MASK; // DMEM 0xB78..
                         const uint32_t dstTex   = (baseCell + NABOO_TERRAIN_COL_TEX_OFF) & NABOO_DMEM_ADDR_MASK;   // DMEM 0xBF0..
                         for (int c = 0; c < 3; ++c) {
-                            dmem[(dstUnlit + c) & NABOO_DMEM_ADDR_MASK] = clampU8(pRGB[0][r][c]);
-                            dmem[(dstTex   + c) & NABOO_DMEM_ADDR_MASK] = clampU8(pRGB[1][r][c] * (1.0 - t0_f) + pRGB[0][r][c] * t0_f);
+                            wrGuest8((dstUnlit + c) & NABOO_DMEM_ADDR_MASK, clampU8(pRGB[0][r][c]));
+                            wrGuest8((dstTex   + c) & NABOO_DMEM_ADDR_MASK, clampU8(pRGB[1][r][c] * (1.0 - t0_f) + pRGB[0][r][c] * t0_f));
                         }
-                        dmem[(dstUnlit + 3u) & NABOO_DMEM_ADDR_MASK] = alpha;
-                        dmem[(dstTex   + 3u) & NABOO_DMEM_ADDR_MASK] = alpha;
+                        wrGuest8((dstUnlit + 3u) & NABOO_DMEM_ADDR_MASK, alpha);
+                        wrGuest8((dstTex   + 3u) & NABOO_DMEM_ADDR_MASK, alpha);
                     }
                 } else {
                     // ov_0c: animated two-layer sine-wave water
@@ -2552,19 +2626,19 @@ namespace RT64 {
                             (t1 + pOff + s6) & NABOO_DMEM_ADDR_MASK
                         };
                         for (int r = 0; r < 2; ++r) {
-                            const uint8_t phase = dmem[(rowAddr[r] + 3u) & NABOO_DMEM_ADDR_MASK];
-                            const int8_t sinS8 = static_cast<int8_t>(dmem[NABOO_DMEM_WATER_WAVE_LUT + ((uint32_t(phase) + uint32_t(scroll)) & 0xFFu)]);
+                            const uint8_t phase = rdGuest8((rowAddr[r] + 3u) & NABOO_DMEM_ADDR_MASK);
+                            const int8_t sinS8 = static_cast<int8_t>(rdGuest8(NABOO_DMEM_WATER_WAVE_LUT + ((uint32_t(phase) + uint32_t(scroll)) & 0xFFu)));
                             waveSum[r] += double(sinS8) * amp;
 
                             double colRGB[3] = {
-                                double(dmem[(rowAddr[r] + 0u) & NABOO_DMEM_ADDR_MASK]),
-                                double(dmem[(rowAddr[r] + 1u) & NABOO_DMEM_ADDR_MASK]),
-                                double(dmem[(rowAddr[r] + 2u) & NABOO_DMEM_ADDR_MASK])
+                                double(rdGuest8((rowAddr[r] + 0u) & NABOO_DMEM_ADDR_MASK)),
+                                double(rdGuest8((rowAddr[r] + 1u) & NABOO_DMEM_ADDR_MASK)),
+                                double(rdGuest8((rowAddr[r] + 2u) & NABOO_DMEM_ADDR_MASK))
                             };
                             if (pl == 1) {
                                 // Wave crest highlight & alpha lookup: DMEM[0x4FF + sinS8]
                                 const uint32_t crestAddr = static_cast<uint32_t>(int32_t(NABOO_DMEM_WATER_CREST_CTR) + int32_t(sinS8)) & NABOO_DMEM_ADDR_MASK;
-                                const double crest = double(dmem[crestAddr]) / 255.0;
+                                const double crest = double(rdGuest8(crestAddr)) / 255.0;
                                 crestVal[r] = crest;
                                 for (int c = 0; c < 3; ++c) {
                                     colRGB[c] = colRGB[c] * (1.0 - crest) + 255.0 * crest;
@@ -2607,11 +2681,11 @@ namespace RT64 {
                         const uint32_t dstUnlit = (baseCell + NABOO_TERRAIN_COL_UNLIT_OFF) & NABOO_DMEM_ADDR_MASK;
                         const uint32_t dstTex   = (baseCell + NABOO_TERRAIN_COL_TEX_OFF) & NABOO_DMEM_ADDR_MASK;
                         for (int c = 0; c < 3; ++c) {
-                            dmem[(dstUnlit + c) & NABOO_DMEM_ADDR_MASK] = clampU8(pRGB[0][r][c]);
-                            dmem[(dstTex   + c) & NABOO_DMEM_ADDR_MASK] = clampU8(pRGB[1][r][c] * (1.0 - t0_f) + pRGB[0][r][c] * t0_f);
+                            wrGuest8((dstUnlit + c) & NABOO_DMEM_ADDR_MASK, clampU8(pRGB[0][r][c]));
+                            wrGuest8((dstTex   + c) & NABOO_DMEM_ADDR_MASK, clampU8(pRGB[1][r][c] * (1.0 - t0_f) + pRGB[0][r][c] * t0_f));
                         }
-                        dmem[(dstUnlit + 3u) & NABOO_DMEM_ADDR_MASK] = alphaFade;
-                        dmem[(dstTex   + 3u) & NABOO_DMEM_ADDR_MASK] = alphaCrest;
+                        wrGuest8((dstUnlit + 3u) & NABOO_DMEM_ADDR_MASK, alphaFade);
+                        wrGuest8((dstTex   + 3u) & NABOO_DMEM_ADDR_MASK, alphaCrest);
                     }
                 }
             }

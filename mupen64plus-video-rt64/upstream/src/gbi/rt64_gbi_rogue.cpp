@@ -187,6 +187,36 @@ namespace RT64 {
             return v;
         }
 
+#ifdef RT64_NATIVE_LE_STRUCTS
+        static inline int16_t rdsGuest16RDRAM(State *state, uint32_t phys) {
+            phys &= 0xFFFFFEu;
+            if (phys + 2u > RDRAMSize) return 0;
+            int16_t v = 0;
+            memcpy(&v, state->fromRDRAM(phys), 2);
+            return v;
+        }
+
+        static inline uint8_t rdGuest8RDRAM(State *state, uint32_t phys) {
+            phys &= RDRAM_ADDR_MASK;
+            if (phys >= RDRAMSize) return 0;
+            return state->fromRDRAM(phys)[0];
+        }
+#else
+        static inline int16_t rdsGuest16RDRAM(State *state, uint32_t phys) {
+            const uint32_t p = (phys & 0xFFFFFEu) ^ 2u;
+            if (p + 2u > RDRAMSize) return 0;
+            int16_t v = 0;
+            memcpy(&v, state->fromRDRAM(p), 2);
+            return v;
+        }
+
+        static inline uint8_t rdGuest8RDRAM(State *state, uint32_t phys) {
+            const uint32_t p = (phys & RDRAM_ADDR_MASK) ^ 3u;
+            if (p >= RDRAMSize) return 0;
+            return state->fromRDRAM(p)[0];
+        }
+#endif
+
         static bool enterChunk(State *state, uint32_t targetPhys, DisplayList **dl, bool forHandler) {
             targetPhys &= RDRAM_ADDR_MASK;
             if (targetPhys == 0 || targetPhys + 0x108u > RDRAMSize) {
@@ -526,11 +556,10 @@ namespace RT64 {
             if (phys + count * 8u > RDRAMSize) return;
 
             ensureTransformAndProjection(state);
-            const int16_t *vsrc = reinterpret_cast<const int16_t *>(state->fromRDRAM(phys));
             for (uint32_t i = 0; i < count; ++i) {
-                const float x = float(vsrc[i * 4 + 0]) + curSplitWorldOffX;
-                const float y = float(vsrc[i * 4 + 1]) + curSplitWorldOffY;
-                const float z = float(vsrc[i * 4 + 2]) + curSplitWorldOffZ;
+                const float x = float(rdsGuest16RDRAM(state, phys + i * 8u + 0u)) + curSplitWorldOffX;
+                const float y = float(rdsGuest16RDRAM(state, phys + i * 8u + 2u)) + curSplitWorldOffY;
+                const float z = float(rdsGuest16RDRAM(state, phys + i * 8u + 4u)) + curSplitWorldOffZ;
                 rogueVerts[i] = transformPoint(state, x, y, z);
             }
         }
@@ -603,8 +632,6 @@ namespace RT64 {
                 const uint32_t cPhys = cmd[3] & RDRAM_ADDR_MASK;
                 if (hPhys + gs * gs > RDRAMSize || cPhys + colGridW * colGridW * 4u > RDRAMSize) return;
 
-                const int8_t *heights = reinterpret_cast<const int8_t *>(state->fromRDRAM(hPhys));
-                const uint8_t *colors = reinterpret_cast<const uint8_t *>(state->fromRDRAM(cPhys));
                 const float uvStep = float(cmd[7] & 0xFFFFu) / uvDiv;
                 const float quadSpan = float(static_cast<int16_t>(cmd[9] & 0xFFFFu));
 
@@ -641,7 +668,7 @@ namespace RT64 {
                     for (uint32_t ci = 0; ci <= cells; ++ci) {
                         const uint32_t c = ci * step;
                         const uint32_t hIdx = r * gs + c;
-                        gridH[ri][ci] = float(int16_t(heights[hIdx]) << 4);
+                        gridH[ri][ci] = float(int16_t(static_cast<int8_t>(rdGuest8RDRAM(state, hPhys + hIdx))) << 4);
                         uint32_t cr0, cc0;
                         bool fracR = false, fracC = false;
                         if (colUpsample) {
@@ -653,17 +680,17 @@ namespace RT64 {
                             cr0 = std::min(ri << colShift, colGridW - 1u);
                             cc0 = std::min(ci << colShift, colGridW - 1u);
                         }
-                        const uint8_t *cp0 = colors + (cr0 * colGridW + cc0) * 4u;
+                        const uint32_t cOff0 = cPhys + (cr0 * colGridW + cc0) * 4u;
                         if (fracR || fracC) {
                             const uint32_t cr1 = std::min(cr0 + (fracR ? 1u : 0u), colGridW - 1u);
                             const uint32_t cc1 = std::min(cc0 + (fracC ? 1u : 0u), colGridW - 1u);
-                            const uint8_t *cp1 = colors + (cr1 * colGridW + cc1) * 4u;
+                            const uint32_t cOff1 = cPhys + (cr1 * colGridW + cc1) * 4u;
                             for (int k = 0; k < 4; ++k) {
-                                gridC[ri][ci][k] = 0.5f * (float(cp0[k]) + float(cp1[k]));
+                                gridC[ri][ci][k] = 0.5f * (float(rdGuest8RDRAM(state, cOff0 + k)) + float(rdGuest8RDRAM(state, cOff1 + k)));
                             }
                         } else {
                             for (int k = 0; k < 4; ++k) {
-                                gridC[ri][ci][k] = float(cp0[k]);
+                                gridC[ri][ci][k] = float(rdGuest8RDRAM(state, cOff0 + k));
                             }
                         }
                     }
@@ -794,10 +821,20 @@ namespace RT64 {
                 if (vIdx[i] >= 32u || !rogueVerts[vIdx[i]].valid) return;
             }
 
+#ifdef RT64_NATIVE_LE_STRUCTS
             // alloc_colors writes colIdx[0..3] via (u8 *)&colIdx:
             //   byte[1] = v0, byte[2] = v1, byte[3] = v2, byte[0] = v3.
             const uint8_t *cb = reinterpret_cast<const uint8_t *>(&gp[1].w0);
             const uint32_t colOff[4] = { cb[1], cb[2], cb[3], cb[0] };
+#else
+            const uint32_t colorParam = gp[1].w0;
+            const uint32_t colOff[4] = {
+                (colorParam >> 16) & 0xFFu,
+                (colorParam >> 8)  & 0xFFu,
+                 colorParam        & 0xFFu,
+                (colorParam >> 24) & 0xFFu
+            };
+#endif
 
             const uint16_t fogIdx = ensureFogIndex(state);
             const int workloadCursor = state->ext.workloadQueue->writeCursor;
@@ -817,19 +854,29 @@ namespace RT64 {
                 uvWords[2] = gp[3].w0;
                 uvWords[3] = gp[3].w1;
             }
-            // All poly/HOB/CPU-built/sprite UVs are stored as host-LE { s16 u, s16 v }
-            // (lo16 = u, hi16 = v) so ROM meshes, CPU-built meshes, and sprites match.
             uint32_t gIdx[4] = {};
             for (uint32_t i = 0; i < count; ++i) {
                 const uint32_t off = colOff[i] & 0xFCu;
+#ifdef RT64_NATIVE_LE_STRUCTS
                 const uint8_t r = rogueColors[off + 0];
                 const uint8_t g = rogueColors[off + 1];
                 const uint8_t b = rogueColors[off + 2];
                 const uint8_t a = rogueColors[off + 3];
+#else
+                const uint8_t r = rogueColors[off + 3];
+                const uint8_t g = rogueColors[off + 2];
+                const uint8_t b = rogueColors[off + 1];
+                const uint8_t a = rogueColors[off + 0];
+#endif
                 float s = 0.0f, t = 0.0f;
                 if (useTex) {
+#ifdef RT64_NATIVE_LE_STRUCTS
                     const int16_t ur = static_cast<int16_t>( uvWords[i]        & 0xFFFFu);
                     const int16_t vr = static_cast<int16_t>((uvWords[i] >> 16) & 0xFFFFu);
+#else
+                    const int16_t ur = static_cast<int16_t>((uvWords[i] >> 16) & 0xFFFFu);
+                    const int16_t vr = static_cast<int16_t>( uvWords[i]        & 0xFFFFu);
+#endif
                     s = float(ur) * scaleS;
                     t = float(vr) * scaleT;
                 }
