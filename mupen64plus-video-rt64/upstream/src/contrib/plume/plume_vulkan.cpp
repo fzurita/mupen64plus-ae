@@ -2390,25 +2390,35 @@ namespace plume {
         }
 
         VkSurfaceCapabilitiesKHR surfaceCapabilities = {};
-        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &surfaceCapabilities);
+        res = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &surfaceCapabilities);
+        if (res != VK_SUCCESS) {
+            fprintf(stderr, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed with error code 0x%X.\n", res);
+            return;
+        }
 
-        // Pick an alpha compositing mode
+        // Pick an alpha compositing mode, preferring opaque then inherit before premultiplied/postmultiplied.
         if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) {
             pickedAlphaFlag = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
         }
         else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) {
             pickedAlphaFlag = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
         }
+        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) {
+            pickedAlphaFlag = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+        }
+        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR) {
+            pickedAlphaFlag = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
+        }
         else {
             fprintf(stderr, "No known supported alpha compositing mode\n");
             return;
         }
 
-        // Make sure maxImageCount is never below minImageCount, as it's allowed to be zero.
-        surfaceCapabilities.maxImageCount = std::max(surfaceCapabilities.minImageCount, surfaceCapabilities.maxImageCount);
+        // In Vulkan, maxImageCount == 0 means there is no upper limit on swapchain image count.
+        const uint32_t maxImageCount = (surfaceCapabilities.maxImageCount > 0) ? surfaceCapabilities.maxImageCount : UINT32_MAX;
 
         // Clamp the requested buffer count between the bounds of the surface capabilities.
-        this->desc.textureCount = std::clamp(desc.textureCount, surfaceCapabilities.minImageCount, surfaceCapabilities.maxImageCount);
+        this->desc.textureCount = std::clamp(desc.textureCount, surfaceCapabilities.minImageCount, maxImageCount);
 
         uint32_t surfaceFormatCount = 0;
         vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &surfaceFormatCount, nullptr);
@@ -2477,18 +2487,6 @@ namespace plume {
 
         // Sets the required presentation mode.
         setVsyncEnabled(true);
-
-        // Pick an alpha compositing mode, prefer opaque over inherit.
-        if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) {
-            pickedAlphaFlag = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-        }
-        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) {
-            pickedAlphaFlag = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
-        }
-        else {
-            fprintf(stderr, "No supported alpha compositing mode was found.\n");
-            return;
-        }
 
         // Parent command queue should track this swap chain.
         commandQueue->swapChains.insert(this);
@@ -2576,13 +2574,20 @@ namespace plume {
 
         // Query surface capabilities to get the valid extent bounds.
         VkSurfaceCapabilitiesKHR surfaceCapabilities = {};
-        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(commandQueue->device->physicalDevice, surface, &surfaceCapabilities);
+        VkResult capRes = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(commandQueue->device->physicalDevice, surface, &surfaceCapabilities);
+        if (capRes != VK_SUCCESS) {
+            fprintf(stderr, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed with error code 0x%X.\n", capRes);
+            return false;
+        }
 
         // Clamp the extent to the surface capabilities' min/max bounds.
         // This is required because the window size may differ from the valid surface extent
         // (e.g., due to window decorations, compositor behavior, or timing issues).
         width = std::clamp(width, surfaceCapabilities.minImageExtent.width, surfaceCapabilities.maxImageExtent.width);
         height = std::clamp(height, surfaceCapabilities.minImageExtent.height, surfaceCapabilities.maxImageExtent.height);
+
+        const uint32_t maxImageCount = (surfaceCapabilities.maxImageCount > 0) ? surfaceCapabilities.maxImageCount : UINT32_MAX;
+        desc.textureCount = std::clamp(desc.textureCount, surfaceCapabilities.minImageCount, maxImageCount);
 
         createInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
         createInfo.surface = surface;
@@ -2622,23 +2627,28 @@ namespace plume {
         createInfo.compositeAlpha = pickedAlphaFlag;
         createInfo.presentMode = requiredPresentMode;
         createInfo.clipped = VK_TRUE;
-        createInfo.oldSwapchain = vk;
 
-        VkResult res = vkCreateSwapchainKHR(commandQueue->device->vk, &createInfo, nullptr, &vk);
+        VkSwapchainKHR oldSwapchain = vk;
+        createInfo.oldSwapchain = oldSwapchain;
+
+        VkSwapchainKHR newSwapchain = VK_NULL_HANDLE;
+        VkResult res = vkCreateSwapchainKHR(commandQueue->device->vk, &createInfo, nullptr, &newSwapchain);
+        if (oldSwapchain != VK_NULL_HANDLE) {
+            vkDestroySwapchainKHR(commandQueue->device->vk, oldSwapchain, nullptr);
+        }
+        createInfo.oldSwapchain = VK_NULL_HANDLE;
         if (res != VK_SUCCESS) {
+            vk = VK_NULL_HANDLE;
             fprintf(stderr, "vkCreateSwapchainKHR failed with error code 0x%X.\n", res);
             return false;
         }
+        vk = newSwapchain;
 
         // Store the chosen present mode to identify later whether the swapchain needs to be recreated.
         createdPresentMode = requiredPresentMode;
 
         // Reset present counter.
         presentCount = 1;
-
-        if (createInfo.oldSwapchain != VK_NULL_HANDLE) {
-            vkDestroySwapchainKHR(commandQueue->device->vk, createInfo.oldSwapchain, nullptr);
-        }
 
         uint32_t retrievedImageCount = 0;
         vkGetSwapchainImagesKHR(commandQueue->device->vk, vk, &retrievedImageCount, nullptr);
