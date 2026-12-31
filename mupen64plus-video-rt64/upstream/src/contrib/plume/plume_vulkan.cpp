@@ -173,9 +173,12 @@ namespace plume {
         VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME,
         VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
         VK_EXT_SAMPLE_LOCATIONS_EXTENSION_NAME,
+        VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME,
         VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME,
+#   if !defined(__ANDROID__)
         VK_KHR_PRESENT_ID_EXTENSION_NAME,
         VK_KHR_PRESENT_WAIT_EXTENSION_NAME,
+#   endif
         VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME,
         // Vulkan spec requires this to be enabled if supported by the driver.
         VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME,
@@ -822,6 +825,18 @@ namespace plume {
         default:
             assert(false && "Unknown texture layout.");
             return VK_IMAGE_LAYOUT_UNDEFINED;
+        }
+    }
+
+    static bool vkFormatHasStencil(VkFormat format) {
+        switch (format) {
+        case VK_FORMAT_S8_UINT:
+        case VK_FORMAT_D16_UNORM_S8_UINT:
+        case VK_FORMAT_D24_UNORM_S8_UINT:
+        case VK_FORMAT_D32_SFLOAT_S8_UINT:
+            return true;
+        default:
+            return false;
         }
     }
 
@@ -1472,7 +1487,8 @@ namespace plume {
         samplerInfo.addressModeW = toVk(desc.addressW, device->capabilities.samplerMirrorClampToEdge);
         samplerInfo.mipLodBias = desc.mipLODBias;
         samplerInfo.anisotropyEnable = (desc.anisotropyEnabled && device->samplerAnisotropySupported) ? VK_TRUE : VK_FALSE;
-        samplerInfo.maxAnisotropy = std::min(float(desc.maxAnisotropy), device->physicalDeviceProperties.limits.maxSamplerAnisotropy);
+        const float maxDeviceAnisotropy = std::max(1.0f, device->physicalDeviceProperties.limits.maxSamplerAnisotropy);
+        samplerInfo.maxAnisotropy = std::clamp(float(desc.maxAnisotropy), 1.0f, maxDeviceAnisotropy);
         samplerInfo.compareEnable = desc.comparisonEnabled;
         samplerInfo.compareOp = toVk(desc.comparisonFunc);
         samplerInfo.minLod = desc.minLOD;
@@ -1875,13 +1891,14 @@ namespace plume {
             depthReference.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             subpass.pDepthStencilAttachment = &depthReference;
 
+            const bool hasStencil = vkFormatHasStencil(depthTargetFormat);
             VkAttachmentDescription attachment = {};
             attachment.format = depthTargetFormat;
             attachment.samples = sampleCount;
             attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            attachment.stencilLoadOp = attachment.loadOp;
-            attachment.stencilStoreOp = attachment.storeOp;
+            attachment.stencilLoadOp = hasStencil ? attachment.loadOp : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            attachment.stencilStoreOp = hasStencil ? attachment.storeOp : VK_ATTACHMENT_STORE_OP_DONT_CARE;
             attachment.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             attachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             attachments.emplace_back(attachment);
@@ -3123,6 +3140,8 @@ namespace plume {
 
     void VulkanCommandList::begin() {
         vkResetCommandBuffer(vk, 0);
+        activeComputePipelineValid = false;
+        activeGraphicsPipelineValid = false;
 
         VkCommandBufferBeginInfo beginInfo = {};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -3148,6 +3167,8 @@ namespace plume {
         activeComputePipelineLayout = nullptr;
         activeGraphicsPipelineLayout = nullptr;
         activeRaytracingPipelineLayout = nullptr;
+        activeComputePipelineValid = false;
+        activeGraphicsPipelineValid = false;
     }
 
     void VulkanCommandList::barriers(RenderBarrierStages stages, const RenderBufferBarrier *bufferBarriers, uint32_t bufferBarriersCount, const RenderTextureBarrier *textureBarriers, uint32_t textureBarriersCount) {
@@ -3251,6 +3272,9 @@ namespace plume {
 
     void VulkanCommandList::dispatch(uint32_t threadGroupCountX, uint32_t threadGroupCountY, uint32_t threadGroupCountZ) {
         assert(activeComputePipelineLayout != nullptr);
+        if (!activeComputePipelineValid) {
+            return;
+        }
 
         vkCmdDispatch(vk, threadGroupCountX, threadGroupCountY, threadGroupCountZ);
     }
@@ -3291,6 +3315,9 @@ namespace plume {
 
     void VulkanCommandList::drawInstanced(uint32_t vertexCountPerInstance, uint32_t instanceCount, uint32_t startVertexLocation, uint32_t startInstanceLocation) {
         assert(activeGraphicsPipelineLayout != nullptr);
+        if (!activeGraphicsPipelineValid) {
+            return;
+        }
         checkActiveRenderPass();
 
         vkCmdDraw(vk, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
@@ -3298,29 +3325,42 @@ namespace plume {
     
     void VulkanCommandList::drawIndexedInstanced(uint32_t indexCountPerInstance, uint32_t instanceCount, uint32_t startIndexLocation, int32_t baseVertexLocation, uint32_t startInstanceLocation) {
         assert(activeGraphicsPipelineLayout != nullptr);
+        if (!activeGraphicsPipelineValid) {
+            return;
+        }
         checkActiveRenderPass();
 
         vkCmdDrawIndexed(vk, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
     }
 
     void VulkanCommandList::setPipeline(const RenderPipeline *pipeline) {
-        assert(pipeline != nullptr);
+        if (pipeline == nullptr) {
+            return;
+        }
 
         const VulkanPipeline *interfacePipeline = static_cast<const VulkanPipeline *>(pipeline);
         switch (interfacePipeline->type) {
         case VulkanPipeline::Type::Compute: {
             const VulkanComputePipeline *computePipeline = static_cast<const VulkanComputePipeline *>(interfacePipeline);
-            vkCmdBindPipeline(vk, VK_PIPELINE_BIND_POINT_COMPUTE, computePipeline->vk);
+            activeComputePipelineValid = (computePipeline->vk != VK_NULL_HANDLE);
+            if (activeComputePipelineValid) {
+                vkCmdBindPipeline(vk, VK_PIPELINE_BIND_POINT_COMPUTE, computePipeline->vk);
+            }
             break;
         }
         case VulkanPipeline::Type::Graphics: {
             const VulkanGraphicsPipeline *graphicsPipeline = static_cast<const VulkanGraphicsPipeline *>(interfacePipeline);
-            vkCmdBindPipeline(vk, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline->vk);
+            activeGraphicsPipelineValid = (graphicsPipeline->vk != VK_NULL_HANDLE);
+            if (activeGraphicsPipelineValid) {
+                vkCmdBindPipeline(vk, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline->vk);
+            }
             break;
         }
         case VulkanPipeline::Type::Raytracing: {
             const VulkanRaytracingPipeline *raytracingPipeline = static_cast<const VulkanRaytracingPipeline *>(interfacePipeline);
-            vkCmdBindPipeline(vk, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, raytracingPipeline->vk);
+            if (raytracingPipeline->vk != VK_NULL_HANDLE) {
+                vkCmdBindPipeline(vk, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, raytracingPipeline->vk);
+            }
             break;
         }
         default:
@@ -4794,8 +4834,10 @@ namespace plume {
         // Fill Vulkan-only capabilities.
         // Older Qualcomm proprietary Adreno drivers (< 512.530) have GMEM bugs with LOAD/STORE_OP_NONE.
         const bool adrenoLoadStoreOpNoneBroken = isQualcommProprietary && (driverMajor == 512) && (driverMinor < 530);
-        loadStoreOpNoneSupported = !adrenoLoadStoreOpNoneBroken &&
+        const bool hasLoadStoreOpNone =
+            (supportedOptionalExtensions.find(VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME) != supportedOptionalExtensions.end()) ||
             (supportedOptionalExtensions.find(VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME) != supportedOptionalExtensions.end());
+        loadStoreOpNoneSupported = !adrenoLoadStoreOpNoneBroken && hasLoadStoreOpNone;
 
         if (!nullDescriptorSupported) {
             nullBuffer = createBuffer(RenderBufferDesc::DefaultBuffer(16, RenderBufferFlag::VERTEX));

@@ -303,6 +303,8 @@ namespace plume {
         const VulkanPipelineLayout *activeComputePipelineLayout = nullptr;
         const VulkanPipelineLayout *activeGraphicsPipelineLayout = nullptr;
         const VulkanPipelineLayout *activeRaytracingPipelineLayout = nullptr;
+        bool activeComputePipelineValid = false;
+        bool activeGraphicsPipelineValid = false;
         VkRenderPass activeRenderPass = VK_NULL_HANDLE;
 
         VulkanCommandList(VulkanCommandQueue *queue);
