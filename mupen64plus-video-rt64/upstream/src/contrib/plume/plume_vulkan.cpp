@@ -3004,6 +3004,11 @@ namespace plume {
         assert(queryCount > 0);
 
         this->device = device;
+        results.resize(queryCount, 0);
+
+        if (!device->capabilities.queryPools) {
+            return;
+        }
 
         VkQueryPoolCreateInfo createInfo = {};
         createInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
@@ -3013,18 +3018,23 @@ namespace plume {
         VkResult res = vkCreateQueryPool(device->vk, &createInfo, nullptr, &vk);
         if (res != VK_SUCCESS) {
             fprintf(stderr, "vkCreateQueryPool failed with error code 0x%X.\n", res);
+            vk = VK_NULL_HANDLE;
             return;
         }
-        
-        results.resize(queryCount);
     }
 
     VulkanQueryPool::~VulkanQueryPool() {
-        vkDestroyQueryPool(device->vk, vk, nullptr);
+        if (vk != VK_NULL_HANDLE) {
+            vkDestroyQueryPool(device->vk, vk, nullptr);
+        }
     }
 
     void VulkanQueryPool::queryResults() {
-	    VkResult res = vkGetQueryPoolResults(device->vk, vk, 0, uint32_t(results.size()), sizeof(uint64_t) * results.size(), results.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+        if ((vk == VK_NULL_HANDLE) || results.empty()) {
+            return;
+        }
+
+	    VkResult res = vkGetQueryPoolResults(device->vk, vk, 0, uint32_t(results.size()), sizeof(uint64_t) * results.size(), results.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
         if (res != VK_SUCCESS) {
             fprintf(stderr, "vkGetQueryPoolResults failed with error code 0x%X.\n", res);
             return;
@@ -3848,6 +3858,10 @@ namespace plume {
         assert(queryPool != nullptr);
 
         const VulkanQueryPool *interfaceQueryPool = static_cast<const VulkanQueryPool *>(queryPool);
+        if (interfaceQueryPool->vk == VK_NULL_HANDLE) {
+            return;
+        }
+
         vkCmdResetQueryPool(vk, interfaceQueryPool->vk, queryFirstIndex, queryCount);
     }
 
@@ -3855,6 +3869,10 @@ namespace plume {
         assert(queryPool != nullptr);
 
         const VulkanQueryPool *interfaceQueryPool = static_cast<const VulkanQueryPool *>(queryPool);
+        if (interfaceQueryPool->vk == VK_NULL_HANDLE) {
+            return;
+        }
+
         vkCmdWriteTimestamp(vk, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, interfaceQueryPool->vk, queryIndex);
     }
 
@@ -4647,7 +4665,10 @@ namespace plume {
         capabilities.preferHDR = hdrColorTargetSupported && (memoryHeapSize > (512 * 1024 * 1024));
 #   endif
         capabilities.dynamicDepthBias = true;
-        capabilities.queryPools = true;
+        const uint32_t directFamilyIndex = queueFamilyIndices[toFamilyIndex(RenderCommandListType::DIRECT)];
+        capabilities.queryPools = (directFamilyIndex < queueFamilyProperties.size()) &&
+            (queueFamilyProperties[directFamilyIndex].timestampValidBits > 0) &&
+            (physicalDeviceProperties.limits.timestampPeriod > 0.0f);
         capabilities.uma = (description.type == RenderDeviceType::INTEGRATED) && hasHostVisibleDeviceLocalMemory;
         capabilities.gpuUploadHeap = capabilities.uma;
         capabilities.dualSrcBlend = (enabledFeatures.dualSrcBlend != VK_FALSE);
