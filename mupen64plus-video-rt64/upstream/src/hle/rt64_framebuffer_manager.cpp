@@ -1024,6 +1024,173 @@ namespace RT64 {
         }
     }
 
+    bool FramebufferManager::uploadFBInfoWrites(RenderWorker *renderWorker, Framebuffer *fb, FramebufferChangePool &fbChangePool, const uint8_t *RDRAM, std::vector<FramebufferOperation> &fbOps, bool usesHDR) {
+        assert(renderWorker != nullptr);
+        assert(fb != nullptr);
+        assert(RDRAM != nullptr);
+
+        if ((fb->fbInfoWriteCount == 0) || (fb->width == 0) || (fb->height == 0)) {
+            return false;
+        }
+
+        const uint32_t width = fb->width;
+        const uint32_t height = fb->height;
+        const uint32_t pixelCount = width * height;
+        if (fb->fbInfoWriteMask.size() != pixelCount) {
+            fb->clearFBInfoWrites();
+            return false;
+        }
+
+        const bool isDepth = (fb->lastWriteType == Framebuffer::Type::Depth) || (fb->lastWriteFmt == G_IM_FMT_DEPTH);
+        const FramebufferChange::Type fbChangeType = isDepth ? FramebufferChange::Type::Depth : FramebufferChange::Type::Color;
+        const RenderFormat pixelFormat = isDepth ? RenderFormat::R32_FLOAT : RenderTarget::colorBufferFormat(usesHDR);
+        const uint32_t pixelStride = RenderFormatSize(pixelFormat);
+        const uint64_t pixelBytes = uint64_t(pixelCount) * uint64_t(pixelStride);
+        const uint64_t boolBytes = uint64_t(pixelCount);
+
+        if ((fb->fbInfoPixelStaging == nullptr) || (fb->fbInfoPixelStagingSize < pixelBytes)) {
+            fb->fbInfoPixelStaging = renderWorker->device->createBuffer(RenderBufferDesc::UploadBuffer(pixelBytes));
+            fb->fbInfoPixelStagingSize = (fb->fbInfoPixelStaging != nullptr) ? pixelBytes : 0;
+        }
+        if ((fb->fbInfoBoolStaging == nullptr) || (fb->fbInfoBoolStagingSize < boolBytes)) {
+            fb->fbInfoBoolStaging = renderWorker->device->createBuffer(RenderBufferDesc::UploadBuffer(boolBytes));
+            fb->fbInfoBoolStagingSize = (fb->fbInfoBoolStaging != nullptr) ? boolBytes : 0;
+        }
+        if ((fb->fbInfoPixelStaging == nullptr) || (fb->fbInfoBoolStaging == nullptr)) {
+            fb->clearFBInfoWrites();
+            return false;
+        }
+
+        uint8_t *pixelDst = static_cast<uint8_t *>(fb->fbInfoPixelStaging->map());
+        uint8_t *boolDst = static_cast<uint8_t *>(fb->fbInfoBoolStaging->map());
+        if ((pixelDst == nullptr) || (boolDst == nullptr)) {
+            if (pixelDst != nullptr) fb->fbInfoPixelStaging->unmap();
+            if (boolDst != nullptr) fb->fbInfoBoolStaging->unmap();
+            fb->clearFBInfoWrites();
+            return false;
+        }
+
+        memcpy(boolDst, fb->fbInfoWriteMask.data(), pixelCount);
+
+        const uint8_t *fbRAM = &RDRAM[fb->addressStart];
+        const uint16_t *dram16 = reinterpret_cast<const uint16_t *>(fbRAM);
+        const uint32_t *dram32 = reinterpret_cast<const uint32_t *>(fbRAM);
+
+        if (isDepth) {
+            float *depthOut = reinterpret_cast<float *>(pixelDst);
+            for (uint32_t p = 0; p < pixelCount; p++) {
+                if (fb->fbInfoWriteMask[p] == 0) {
+                    continue;
+                }
+                const uint32_t raw = dram16[p ^ 1u];
+                const uint32_t exponent = (raw & 0xE000u) >> 13;
+                const uint32_t mantissa = (raw & 0x1FFCu) >> 2;
+                const uint32_t shiftedMantissa = mantissa << (6u - std::min<uint32_t>(6u, exponent));
+                const uint32_t mantissaBias = 0x40000u - (0x40000u >> exponent);
+                depthOut[p] = float(shiftedMantissa + mantissaBias) / (32768.0f * 8.0f - 1.0f);
+            }
+        }
+        else if (pixelFormat == RenderFormat::R8G8B8A8_UNORM) {
+            for (uint32_t p = 0; p < pixelCount; p++) {
+                if (fb->fbInfoWriteMask[p] == 0) {
+                    continue;
+                }
+                uint8_t *out = pixelDst + size_t(p) * 4u;
+                if (fb->siz == G_IM_SIZ_16b) {
+                    const uint16_t raw = dram16[p ^ 1u];
+                    const uint32_t r5 = (raw >> 11) & 31u;
+                    const uint32_t g5 = (raw >> 6) & 31u;
+                    const uint32_t b5 = (raw >> 1) & 31u;
+                    const uint32_t a1 = raw & 1u;
+                    out[0] = uint8_t((r5 << 3) | (r5 >> 2));
+                    out[1] = uint8_t((g5 << 3) | (g5 >> 2));
+                    out[2] = uint8_t((b5 << 3) | (b5 >> 2));
+                    out[3] = a1 ? 255u : 0u;
+                }
+                else if (fb->siz == G_IM_SIZ_32b) {
+                    const uint32_t raw = dram32[p];
+                    out[0] = uint8_t((raw >> 24) & 0xFFu);
+                    out[1] = uint8_t((raw >> 16) & 0xFFu);
+                    out[2] = uint8_t((raw >> 8) & 0xFFu);
+                    out[3] = uint8_t(raw & 0xFFu);
+                }
+                else {
+                    const uint8_t raw = fbRAM[p ^ 3u];
+                    out[0] = raw;
+                    out[1] = raw;
+                    out[2] = raw;
+                    out[3] = raw;
+                }
+            }
+        }
+        else if (pixelFormat == RenderFormat::R16G16B16A16_UNORM) {
+            for (uint32_t p = 0; p < pixelCount; p++) {
+                if (fb->fbInfoWriteMask[p] == 0) {
+                    continue;
+                }
+                uint16_t *out = reinterpret_cast<uint16_t *>(pixelDst + size_t(p) * 8u);
+                if (fb->siz == G_IM_SIZ_16b) {
+                    const uint16_t raw = dram16[p ^ 1u];
+                    const uint32_t r5 = (raw >> 11) & 31u;
+                    const uint32_t g5 = (raw >> 6) & 31u;
+                    const uint32_t b5 = (raw >> 1) & 31u;
+                    const uint32_t a1 = raw & 1u;
+                    out[0] = uint16_t((r5 * 65535u + 15u) / 31u);
+                    out[1] = uint16_t((g5 * 65535u + 15u) / 31u);
+                    out[2] = uint16_t((b5 * 65535u + 15u) / 31u);
+                    out[3] = a1 ? 65535u : 0u;
+                }
+                else if (fb->siz == G_IM_SIZ_32b) {
+                    const uint32_t raw = dram32[p];
+                    out[0] = uint16_t(((raw >> 24) & 0xFFu) * 257u);
+                    out[1] = uint16_t(((raw >> 16) & 0xFFu) * 257u);
+                    out[2] = uint16_t(((raw >> 8) & 0xFFu) * 257u);
+                    out[3] = uint16_t((raw & 0xFFu) * 257u);
+                }
+                else {
+                    const uint16_t raw = uint16_t(fbRAM[p ^ 3u]) * 257u;
+                    out[0] = raw;
+                    out[1] = raw;
+                    out[2] = raw;
+                    out[3] = raw;
+                }
+            }
+        }
+
+        const RenderRange pixelRange(0, pixelBytes);
+        const RenderRange boolRange(0, boolBytes);
+        fb->fbInfoPixelStaging->unmap(0, &pixelRange);
+        fb->fbInfoBoolStaging->unmap(0, &boolRange);
+
+        FramebufferChange &fbChange = fbChangePool.use(renderWorker, fbChangeType, width, height, usesHDR);
+        RenderTextureBarrier beforeCopy[] = {
+            RenderTextureBarrier(fbChange.pixelTexture.get(), RenderTextureLayout::COPY_DEST),
+            RenderTextureBarrier(fbChange.booleanTexture.get(), RenderTextureLayout::COPY_DEST)
+        };
+        RenderTextureBarrier afterCopy[] = {
+            RenderTextureBarrier(fbChange.pixelTexture.get(), RenderTextureLayout::SHADER_READ),
+            RenderTextureBarrier(fbChange.booleanTexture.get(), RenderTextureLayout::SHADER_READ)
+        };
+
+        renderWorker->commandList->barriers(RenderBarrierStage::COPY, beforeCopy, 2);
+        renderWorker->commandList->copyTextureRegion(
+            RenderTextureCopyLocation::Subresource(fbChange.pixelTexture.get()),
+            RenderTextureCopyLocation::PlacedFootprint(fb->fbInfoPixelStaging.get(), pixelFormat, width, height, 1, width));
+        renderWorker->commandList->copyTextureRegion(
+            RenderTextureCopyLocation::Subresource(fbChange.booleanTexture.get()),
+            RenderTextureCopyLocation::PlacedFootprint(fb->fbInfoBoolStaging.get(), RenderFormat::R8_UINT, width, height, 1, width));
+        renderWorker->commandList->barriers(RenderBarrierStage::ALL, afterCopy, 2);
+
+        FramebufferOperation changesOp;
+        changesOp.type = FramebufferOperation::Type::WriteChanges;
+        changesOp.writeChanges.address = fb->addressStart;
+        changesOp.writeChanges.id = fbChange.id;
+        fbOps.emplace_back(changesOp);
+
+        fb->clearFBInfoWrites();
+        return true;
+    }
+
     void FramebufferManager::resetTracking() {
         auto it = framebuffers.begin();
         while (it != framebuffers.end()) {

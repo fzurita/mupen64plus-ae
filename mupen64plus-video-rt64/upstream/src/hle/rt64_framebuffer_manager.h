@@ -217,6 +217,7 @@ namespace RT64 {
         void checkRAM(const uint8_t *RDRAM, std::vector<Framebuffer *> &differentFbs, bool updateHashes);
         void uploadRAM(RenderWorker *renderWorker, Framebuffer **differentFbs, size_t differentFbsCount, FramebufferChangePool &fbChangePool, const uint8_t *RDRAM, bool canDiscard, std::vector<FramebufferOperation> &fbOps,
             std::vector<uint32_t> &fbDiscards, const ShaderLibrary *shaderLibrary);
+        bool uploadFBInfoWrites(RenderWorker *renderWorker, Framebuffer *fb, FramebufferChangePool &fbChangePool, const uint8_t *RDRAM, std::vector<FramebufferOperation> &fbOps, bool usesHDR);
 
         void resetTracking();
         void hashTracking(const uint8_t *RDRAM);

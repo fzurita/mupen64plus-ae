@@ -807,8 +807,7 @@ namespace RT64 {
     }
 
     void Application::onFBWrite(uint32_t addr, uint32_t size) {
-        (void)size;
-        if (state == nullptr) {
+        if ((state == nullptr) || (size == 0)) {
             return;
         }
 
@@ -816,6 +815,7 @@ namespace RT64 {
         for (auto &kv : state->framebufferManager.framebuffers) {
             Framebuffer &fb = kv.second;
             if ((fb.addressStart != 0) && (phys >= fb.addressStart) && (phys < fb.addressEnd)) {
+                fb.markFBInfoWrite(phys, size);
                 fb.ijimIgnoreNextRamDiff = false;
                 state->rdramCheckPending = true;
                 break;

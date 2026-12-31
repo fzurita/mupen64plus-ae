@@ -72,6 +72,17 @@ namespace RT64 {
         // next State::checkRDRAM() updates RAMHash without discarding the
         // live GPU RenderTarget (prevents pause-menu flicker / scratchFb).
         bool ijimIgnoreNextRamDiff = false;
+        // Exact per-pixel mask of CPU writes trapped via Mupen64Plus FBWrite.
+        // Lets RT64 composite CPU framebuffer draws (e.g. Dr. Mario 64 pills)
+        // directly onto the high-res RenderTarget without a synchronous 1x pass.
+        std::vector<uint8_t> fbInfoWriteMask;
+        uint32_t fbInfoWriteMaskWidth = 0;
+        uint32_t fbInfoWriteMaskHeight = 0;
+        uint32_t fbInfoWriteCount = 0;
+        std::unique_ptr<RenderBuffer> fbInfoPixelStaging;
+        uint64_t fbInfoPixelStagingSize = 0;
+        std::unique_ptr<RenderBuffer> fbInfoBoolStaging;
+        uint64_t fbInfoBoolStagingSize = 0;
 
         Framebuffer();
         ~Framebuffer();
@@ -88,6 +99,8 @@ namespace RT64 {
         void copyRenderTargetToNative(RenderWorker *worker, RenderTarget *target, uint32_t dstRowWidth, uint32_t dstRowStart, uint32_t dstRowEnd, uint8_t fmt, uint32_t ditherRandomSeed, const ShaderLibrary *shaderLibrary);
         void copyNativeToRAM(uint8_t *dst, uint32_t dstRowWidth, uint32_t dstRowStart, uint32_t dstRowEnd);
         void clearChanged();
+        void markFBInfoWrite(uint32_t physAddr, uint32_t byteSize);
+        void clearFBInfoWrites();
         void addDitherPatterns(const std::array<uint32_t, 4> &extraPatterns);
         uint32_t bestDitherPattern() const;
     };

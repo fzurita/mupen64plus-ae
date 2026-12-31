@@ -13,6 +13,7 @@
 
 #include "common/rt64_common.h"
 #include "common/rt64_elapsed_timer.h"
+#include "gbi/rt64_f3d.h"
 
 #include "render/rt64_render_worker.h"
 
@@ -186,6 +187,78 @@ namespace RT64 {
         widthChanged = false;
         sizChanged = false;
         rdramChanged = false;
+    }
+
+    void Framebuffer::markFBInfoWrite(uint32_t physAddr, uint32_t byteSize) {
+        if ((width == 0) || (height == 0) || (byteSize == 0) ||
+            (siz < G_IM_SIZ_8b) || (siz > G_IM_SIZ_32b) ||
+            (physAddr < addressStart) || (physAddr >= addressEnd)) {
+            return;
+        }
+
+        const uint32_t pixelCount = width * height;
+        if ((fbInfoWriteMaskWidth != width) || (fbInfoWriteMaskHeight != height) || (fbInfoWriteMask.size() != pixelCount)) {
+            fbInfoWriteMask.assign(pixelCount, 0);
+            fbInfoWriteMaskWidth = width;
+            fbInfoWriteMaskHeight = height;
+            fbInfoWriteCount = 0;
+        }
+
+        auto markPixel = [&](uint32_t p) {
+            if ((p < pixelCount) && (fbInfoWriteMask[p] == 0)) {
+                fbInfoWriteMask[p] = 1;
+                fbInfoWriteCount++;
+            }
+        };
+
+        const uint32_t relOff = physAddr - addressStart;
+        if (siz == G_IM_SIZ_16b) {
+            if (byteSize == 2u) {
+                // mupen64plus-core write_rdram_fb passes host little-endian byte offset (S16 = 2),
+                // so host halfword index h corresponds to logical N64 pixel (h ^ 1).
+                markPixel((relOff >> 1) ^ 1u);
+            }
+            else if (byteSize == 1u) {
+                // Host byte offset (S8 = 3) maps to logical N64 byte (relOff ^ 3).
+                markPixel((relOff ^ 3u) >> 1);
+            }
+            else {
+                const uint32_t pStart = relOff >> 1;
+                const uint32_t pEnd = std::min<uint32_t>(pixelCount, (relOff + byteSize + 1u) >> 1);
+                for (uint32_t p = pStart; p < pEnd; p++) {
+                    markPixel(p);
+                }
+            }
+        }
+        else if (siz == G_IM_SIZ_32b) {
+            const uint32_t pStart = relOff >> 2;
+            const uint32_t pEnd = std::min<uint32_t>(pixelCount, (relOff + byteSize + 3u) >> 2);
+            for (uint32_t p = pStart; p < pEnd; p++) {
+                markPixel(p);
+            }
+        }
+        else if (siz == G_IM_SIZ_8b) {
+            if (byteSize == 1u) {
+                markPixel(relOff ^ 3u);
+            }
+            else if (byteSize == 2u) {
+                markPixel(relOff ^ 3u);
+                markPixel((relOff + 1u) ^ 3u);
+            }
+            else {
+                const uint32_t pEnd = std::min<uint32_t>(pixelCount, relOff + byteSize);
+                for (uint32_t p = relOff; p < pEnd; p++) {
+                    markPixel(p);
+                }
+            }
+        }
+    }
+
+    void Framebuffer::clearFBInfoWrites() {
+        if (fbInfoWriteCount > 0) {
+            std::fill(fbInfoWriteMask.begin(), fbInfoWriteMask.end(), 0);
+            fbInfoWriteCount = 0;
+        }
     }
 
     void Framebuffer::addDitherPatterns(const std::array<uint32_t, 4> &extraPatterns) {

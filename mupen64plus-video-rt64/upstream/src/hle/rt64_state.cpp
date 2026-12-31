@@ -647,10 +647,34 @@ namespace RT64 {
         {
             framebufferManager.storeRAM(workload.fbStorage, RDRAM, fbPairIndex);
             framebufferManager.checkRAM(RDRAM, differentFbs, true);
+
+            // Upload exact CPU writes trapped by FBWrite first (independent of RAMHash,
+            // since a game like Dr. Mario 64 can rewrite identical pill pixels across frames
+            // while RDP redraws the background on the GPU).
+            thread_local std::vector<Framebuffer *> fbInfoWriteFbs;
+            fbInfoWriteFbs.clear();
+            if (fbInfoActive) {
+                for (auto &kv : framebufferManager.framebuffers) {
+                    if (kv.second.fbInfoWriteCount > 0) {
+                        fbInfoWriteFbs.push_back(&kv.second);
+                    }
+                }
+            }
+
+            if (!fbInfoWriteFbs.empty()) {
+                RenderWorkerExecution execution(ext.framebufferGraphicsWorker);
+                for (Framebuffer *wfb : fbInfoWriteFbs) {
+                    framebufferManager.uploadFBInfoWrites(ext.framebufferGraphicsWorker, wfb, workload.fbChangePool, RDRAM, drawFbOperations, ext.shaderLibrary->usesHDR);
+                }
+            }
+
             if (!differentFbs.empty()) {
                 thread_local std::vector<Framebuffer *> uploadFbs;
                 uploadFbs.clear();
                 for (Framebuffer *dfb : differentFbs) {
+                    if (std::find(fbInfoWriteFbs.begin(), fbInfoWriteFbs.end(), dfb) != fbInfoWriteFbs.end()) {
+                        continue;
+                    }
                     if (dfb->ijimIgnoreNextRamDiff) {
                         // [IJIM fbReadback] On-demand GPU->RDRAM snapshot
                         // (e.g. pause-menu sepia capture): RAMHash was just
@@ -2384,17 +2408,23 @@ namespace RT64 {
                 if ((screenFbSize.x == screenFb->width) && (screenFbSiz == screenFb->siz)) {
                     const uint8_t *fbRAM = &RDRAM[screenFb->addressStart];
                     uint64_t currentHash = XXH3_64bits(fbRAM, screenFb->RAMBytes);
-                    if (currentHash != screenFb->RAMHash) {
+                    const bool hasFbInfoWrites = fbInfoActive && (screenFb->fbInfoWriteCount > 0);
+                    if (hasFbInfoWrites || (!fbInfoActive && (currentHash != screenFb->RAMHash))) {
                         {
                             RenderWorkerExecution workerExecution(worker);
-                            thread_local std::vector<uint32_t> fbDiscards;
                             const std::scoped_lock lock(ext.presentQueue->screenFbChangePoolMutex);
-                            framebufferManager.uploadRAM(worker, &screenFb, 1, ext.presentQueue->screenFbChangePool, RDRAM, false, present.fbOperations, fbDiscards, ext.shaderLibrary);
-                            fbDiscards.clear();
+                            if (hasFbInfoWrites) {
+                                framebufferManager.uploadFBInfoWrites(worker, screenFb, ext.presentQueue->screenFbChangePool, RDRAM, present.fbOperations, ext.shaderLibrary->usesHDR);
+                            }
+                            else {
+                                thread_local std::vector<uint32_t> fbDiscards;
+                                framebufferManager.uploadRAM(worker, &screenFb, 1, ext.presentQueue->screenFbChangePool, RDRAM, false, present.fbOperations, fbDiscards, ext.shaderLibrary);
+                                fbDiscards.clear();
 
-                            const hlslpp::float2 resolutionScale(1.0f, 1.0f);
-                            framebufferManager.performOperations(worker, &ext.presentQueue->screenFbChangePool, nullptr, ext.shaderLibrary, ext.textureCache, present.fbOperations,
-                                renderTargetManager, resolutionScale, 0, workloadCounter, nullptr);
+                                const hlslpp::float2 resolutionScale(1.0f, 1.0f);
+                                framebufferManager.performOperations(worker, &ext.presentQueue->screenFbChangePool, nullptr, ext.shaderLibrary, ext.textureCache, present.fbOperations,
+                                    renderTargetManager, resolutionScale, 0, workloadCounter, nullptr);
+                            }
                         }
 
                         // Only update the hash if it's not a discard.
