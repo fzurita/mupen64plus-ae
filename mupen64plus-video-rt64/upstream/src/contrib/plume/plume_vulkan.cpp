@@ -2111,7 +2111,7 @@ namespace plume {
         allocateInfo.descriptorSetCount = 1;
 
         VkDescriptorSetVariableDescriptorCountAllocateInfo countInfo = {};
-        if (desc.lastRangeIsBoundless) {
+        if (desc.lastRangeIsBoundless && device->capabilities.descriptorIndexing) {
             countInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO;
             countInfo.pDescriptorCounts = &boundlessRangeSize;
             countInfo.descriptorSetCount = 1;
@@ -4738,8 +4738,10 @@ namespace plume {
                 indexingProperties.maxPerStageDescriptorUpdateAfterBindSampledImages,
                 indexingProperties.maxDescriptorSetUpdateAfterBindSampledImages);
         }
-        const uint32_t safePerSetSampledImages = (maxTotalSampledImages > 16U) ? ((maxTotalSampledImages - 16U) / 2U) : 64U;
-        capabilities.maxBindlessTextureCount = std::clamp(safePerSetSampledImages, 64U, 8192U);
+        const uint32_t safePerSetSampledImages = (maxTotalSampledImages > 16U)
+            ? ((maxTotalSampledImages - 16U) / 2U)
+            : std::max(1U, maxTotalSampledImages / 2U);
+        capabilities.maxBindlessTextureCount = std::clamp(safePerSetSampledImages, 1U, 8192U);
 
         // Use explicit enabled stages for descriptor bindings rather than VK_SHADER_STAGE_ALL to
         // avoid Qualcomm Adreno 6xx driver quirks with unsupported stage bits on UPDATE_AFTER_BIND sets.
