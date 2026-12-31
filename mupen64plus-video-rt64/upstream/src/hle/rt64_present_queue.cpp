@@ -211,6 +211,20 @@ namespace RT64 {
             }
             
             if ((presentFb != nullptr) && (viFb != nullptr)) {
+                bool viFbHasWriteChanges = false;
+                {
+                    std::scoped_lock<std::mutex> managerLock(ext.sharedResources->managerMutex);
+                    viFbHasWriteChanges = (ext.sharedResources->writeChangesAddressSet.find(viFb->addressStart) != ext.sharedResources->writeChangesAddressSet.end());
+                }
+                if (!viFbHasWriteChanges) {
+                    for (const FramebufferOperation &op : present.fbOperations) {
+                        if ((op.type == FramebufferOperation::Type::WriteChanges) && (op.writeChanges.address == viFb->addressStart)) {
+                            viFbHasWriteChanges = true;
+                            break;
+                        }
+                    }
+                }
+
                 for (uint32_t colorAddress : ext.sharedResources->colorImageAddressVector) {
                     Framebuffer *colorFb = fbManager.find(colorAddress);
                     if (colorFb == nullptr) {
@@ -222,8 +236,9 @@ namespace RT64 {
                     
                     // When the skip buffering option is on, we check the video history to find if any of the framebuffers that
                     // were drawn in this frame have been previously used for presentation. This is ignored when the debugger
-                    // has forced viewing a particular framebuffer.
-                    if (!present.debuggerFramebuffer.view && (presentationMode == EnhancementConfiguration::Presentation::Mode::SkipBuffering)) {
+                    // has forced viewing a particular framebuffer, or when the VI framebuffer itself just received CPU
+                    // WriteChanges (e.g. Dr. Mario 64 falling pills composited onto the front buffer while RDP draws the back buffer).
+                    if (!present.debuggerFramebuffer.view && !viFbHasWriteChanges && (presentationMode == EnhancementConfiguration::Presentation::Mode::SkipBuffering)) {
                         for (size_t h = 0; h < viHistory.history.size(); h++) {
                             const VIHistory::Present &entry = viHistory.history[h];
                             if ((colorFb->addressStart == entry.vi.fbAddress()) && (colorFb->width == entry.fbWidth) && (colorFb->siz == entry.vi.fbSiz()) && entry.vi.compatibleWith(present.screenVI)) {

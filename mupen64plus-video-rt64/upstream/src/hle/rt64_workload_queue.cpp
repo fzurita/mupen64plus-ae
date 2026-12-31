@@ -1065,10 +1065,23 @@ namespace RT64 {
                     FramebufferManager &fbManager = ext.sharedResources->framebufferManager;
                     std::vector<uint32_t> &colorVector = ext.sharedResources->colorImageAddressVector;
                     std::unordered_set<uint32_t> &colorSet = ext.sharedResources->colorImageAddressSet;
+                    std::unordered_set<uint32_t> &writeChangesSet = ext.sharedResources->writeChangesAddressSet;
                     colorVector.clear();
                     colorSet.clear();
+                    writeChangesSet.clear();
                     for (int32_t f = workload.fbPairCount - 1; f >= 0; f--) {
                         const FramebufferPair &fbPair = workload.fbPairs[f];
+                        for (const FramebufferOperation &op : fbPair.startFbOperations) {
+                            if (op.type == FramebufferOperation::Type::WriteChanges) {
+                                writeChangesSet.insert(op.writeChanges.address);
+                            }
+                        }
+                        for (const FramebufferOperation &op : fbPair.endFbOperations) {
+                            if (op.type == FramebufferOperation::Type::WriteChanges) {
+                                writeChangesSet.insert(op.writeChanges.address);
+                            }
+                        }
+
                         bool interpolationCandidate = fbPair.earlyPresentCandidate();
                         if (fbPair.drawColorRect.isEmpty()) {
                             continue;

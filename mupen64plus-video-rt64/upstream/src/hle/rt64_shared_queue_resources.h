@@ -53,6 +53,7 @@ namespace RT64 {
         uint32_t viOriginalRate = 0;
         std::vector<uint32_t> colorImageAddressVector;
         std::unordered_set<uint32_t> colorImageAddressSet;
+        std::unordered_set<uint32_t> writeChangesAddressSet;
         std::vector<std::unique_ptr<RenderTarget>> interpolatedColorTargets;
         InterpolatedFrameCounters interpolatedFrames[2];
         uint32_t interpolatedFramesIndex = 0;
