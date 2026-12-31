@@ -972,16 +972,16 @@ namespace plume {
             break;
         case RenderHeapType::UPLOAD:
             bufferInfo.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-            createInfo.flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+            createInfo.flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
             break;
         case RenderHeapType::READBACK:
             bufferInfo.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-            createInfo.flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+            createInfo.flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
             break;
         case RenderHeapType::GPU_UPLOAD:
             bufferInfo.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
             bufferInfo.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-            createInfo.flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+            createInfo.flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
             createInfo.requiredFlags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
             break;
         default:
@@ -1021,11 +1021,13 @@ namespace plume {
     }
 
     void *VulkanBuffer::map(uint32_t subresource, const RenderRange *readRange) {
-        void *data = nullptr;
-        VkResult res = vmaMapMemory(device->allocator, allocation, &data);
-        if (res != VK_SUCCESS) {
-            fprintf(stderr, "vmaMapMemory failed with error code 0x%X.\n", res);
-            return nullptr;
+        void *data = allocationInfo.pMappedData;
+        if (data == nullptr) {
+            VkResult res = vmaMapMemory(device->allocator, allocation, &data);
+            if (res != VK_SUCCESS) {
+                fprintf(stderr, "vmaMapMemory failed with error code 0x%X.\n", res);
+                return nullptr;
+            }
         }
 
         // Invalidate CPU cache for non-coherent memory types (common on Adreno/Mali cached UMA).
@@ -1057,7 +1059,9 @@ namespace plume {
             vmaFlushAllocation(device->allocator, allocation, 0, VK_WHOLE_SIZE);
         }
 
-        vmaUnmapMemory(device->allocator, allocation);
+        if (allocationInfo.pMappedData == nullptr) {
+            vmaUnmapMemory(device->allocator, allocation);
+        }
     }
 
     std::unique_ptr<RenderBufferFormattedView> VulkanBuffer::createBufferFormattedView(RenderFormat format) {
