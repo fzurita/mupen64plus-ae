@@ -2516,6 +2516,11 @@ namespace plume {
     }
 
     VulkanSwapChain::~VulkanSwapChain() {
+        if (commandQueue != nullptr && commandQueue->queue != nullptr && commandQueue->queue->vk != VK_NULL_HANDLE) {
+            const std::scoped_lock queueLock(*commandQueue->queue->mutex);
+            vkQueueWaitIdle(commandQueue->queue->vk);
+        }
+
         releaseImageViews();
         releaseSwapChain();
 
@@ -2590,6 +2595,13 @@ namespace plume {
         // Don't recreate the swap chain at all if the window doesn't have a valid size.
         if ((width == 0) || (height == 0)) {
             return false;
+        }
+
+        // Wait for any in-flight presents/draws referencing the old swapchain images
+        // before destroying their image views and retiring the old swapchain.
+        if (vk != VK_NULL_HANDLE && commandQueue != nullptr && commandQueue->queue != nullptr && commandQueue->queue->vk != VK_NULL_HANDLE) {
+            const std::scoped_lock queueLock(*commandQueue->queue->mutex);
+            vkQueueWaitIdle(commandQueue->queue->vk);
         }
 
         // Destroy any image view references to the current swap chain.
@@ -3180,6 +3192,99 @@ namespace plume {
         activeGraphicsPipelineValid = false;
     }
 
+    static bool isReadOnlyTextureLayout(RenderTextureLayout layout) {
+        switch (layout) {
+        case RenderTextureLayout::SHADER_READ:
+        case RenderTextureLayout::DEPTH_READ:
+        case RenderTextureLayout::COPY_SOURCE:
+        case RenderTextureLayout::RESOLVE_SOURCE:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    static void getTextureLayoutStageAccess(RenderTextureLayout layout, RenderBarrierStages stages, bool geometryEnabled, bool rtEnabled,
+        bool isSource, VkPipelineStageFlags &outStages, VkAccessFlags &outAccess)
+    {
+        switch (layout) {
+        case RenderTextureLayout::UNKNOWN:
+            outStages = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+            outAccess = 0;
+            return;
+        case RenderTextureLayout::COLOR_WRITE:
+            outStages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            outAccess = isSource
+                ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                : (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+            return;
+        case RenderTextureLayout::DEPTH_WRITE:
+            outStages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            outAccess = isSource
+                ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                : (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+            return;
+        case RenderTextureLayout::DEPTH_READ:
+            outStages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            if (stages & RenderBarrierStage::GRAPHICS) {
+                outStages |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            }
+            if (stages & RenderBarrierStage::COMPUTE) {
+                outStages |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                if (rtEnabled) {
+                    outStages |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
+                }
+            }
+            outAccess = isSource ? 0 : (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
+            return;
+        case RenderTextureLayout::SHADER_READ:
+            outStages = 0;
+            if (stages & RenderBarrierStage::GRAPHICS) {
+                outStages |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            }
+            if (stages & RenderBarrierStage::COMPUTE) {
+                outStages |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                if (rtEnabled) {
+                    outStages |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
+                }
+            }
+            if (outStages == 0) {
+                outStages = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            }
+            outAccess = isSource ? 0 : VK_ACCESS_SHADER_READ_BIT;
+            return;
+        case RenderTextureLayout::COPY_SOURCE:
+        case RenderTextureLayout::RESOLVE_SOURCE:
+            outStages = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            outAccess = isSource ? 0 : VK_ACCESS_TRANSFER_READ_BIT;
+            return;
+        case RenderTextureLayout::COPY_DEST:
+        case RenderTextureLayout::RESOLVE_DEST:
+            outStages = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            outAccess = VK_ACCESS_TRANSFER_WRITE_BIT;
+            return;
+        case RenderTextureLayout::PRESENT:
+            outStages = isSource ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+            outAccess = 0;
+            return;
+        case RenderTextureLayout::GENERAL:
+        default:
+            outStages = toStageFlags(stages, geometryEnabled, rtEnabled);
+            if (outStages == 0) {
+                outStages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            }
+            outAccess = isSource
+                ? VK_ACCESS_SHADER_WRITE_BIT
+                : (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+            if (stages & RenderBarrierStage::COPY) {
+                outAccess |= isSource
+                    ? VK_ACCESS_TRANSFER_WRITE_BIT
+                    : (VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+            }
+            return;
+        }
+    }
+
     void VulkanCommandList::barriers(RenderBarrierStages stages, const RenderBufferBarrier *bufferBarriers, uint32_t bufferBarriersCount, const RenderTextureBarrier *textureBarriers, uint32_t textureBarriersCount) {
         assert((bufferBarriersCount == 0) || (bufferBarriers != nullptr));
         assert((textureBarriersCount == 0) || (textureBarriers != nullptr));
@@ -3188,14 +3293,12 @@ namespace plume {
             return;
         }
 
-        endActiveRenderPass();
-
         const bool geometryEnabled = queue->device->capabilities.geometryShader;
         const bool rtEnabled = queue->device->capabilities.raytracing;
         const VkPipelineStageFlags dstActiveStages = toStageFlags(stages, geometryEnabled, rtEnabled);
-        const VkPipelineStageFlags dstStageMask = (dstActiveStages != 0) ? dstActiveStages : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
-        const VkAccessFlags dstAccessMask = (dstActiveStages != 0) ? (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT) : 0;
+        const VkAccessFlags bufDstAccessMask = (dstActiveStages != 0) ? (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT) : 0;
         VkPipelineStageFlags srcStageMask = 0;
+        VkPipelineStageFlags dstStageMask = 0;
         thread_local std::vector<VkBufferMemoryBarrier> bufferMemoryBarriers;
         thread_local std::vector<VkImageMemoryBarrier> imageMemoryBarriers;
         bufferMemoryBarriers.clear();
@@ -3218,7 +3321,7 @@ namespace plume {
             VkBufferMemoryBarrier bufferMemoryBarrier = {};
             bufferMemoryBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
             bufferMemoryBarrier.srcAccessMask = (bufSrcStages != 0) ? (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT) : 0;
-            bufferMemoryBarrier.dstAccessMask = dstAccessMask;
+            bufferMemoryBarrier.dstAccessMask = bufDstAccessMask;
             bufferMemoryBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             bufferMemoryBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             bufferMemoryBarrier.buffer = interfaceBuffer->vk;
@@ -3226,6 +3329,7 @@ namespace plume {
             bufferMemoryBarrier.size = interfaceBuffer->desc.size;
             bufferMemoryBarriers.emplace_back(bufferMemoryBarrier);
             srcStageMask |= bufSrcStages;
+            dstStageMask |= (dstActiveStages != 0) ? dstActiveStages : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
             interfaceBuffer->barrierStages = stages;
         }
 
@@ -3241,39 +3345,66 @@ namespace plume {
                 if (ijimTexTraceP2 && ((++ijimNullTexSkips % 1024) == 1)) { fprintf(stderr, "[texcache] plume barriers SKIP null texture barrier count=%llu\n", (unsigned long long)ijimNullTexSkips); fflush(stderr); }
                 continue;
             }
-            const VkPipelineStageFlags texSrcStages = toStageFlags(interfaceTexture->barrierStages, geometryEnabled, rtEnabled);
+            const RenderTextureLayout oldLayoutEnum = interfaceTexture->textureLayout;
+            const RenderTextureLayout newLayoutEnum = textureBarrier.layout;
+            // Skip redundant read-after-read barriers when the image is already in the
+            // requested read-only layout and visible to all requested pipeline stages.
+            if ((oldLayoutEnum == newLayoutEnum) && isReadOnlyTextureLayout(newLayoutEnum) &&
+                ((interfaceTexture->barrierStages & stages) == stages)) {
+                continue;
+            }
+
+            VkPipelineStageFlags texSrcStageFlags = 0;
+            VkAccessFlags texSrcAccess = 0;
+            VkPipelineStageFlags texDstStageFlags = 0;
+            VkAccessFlags texDstAccess = 0;
+            getTextureLayoutStageAccess(oldLayoutEnum, interfaceTexture->barrierStages, geometryEnabled, rtEnabled, true, texSrcStageFlags, texSrcAccess);
+            getTextureLayoutStageAccess(newLayoutEnum, stages, geometryEnabled, rtEnabled, false, texDstStageFlags, texDstAccess);
+
+            if ((interfaceTexture->barrierStages == 0) && ((oldLayoutEnum == RenderTextureLayout::PRESENT) || !interfaceTexture->ownership)) {
+                // Swapchain image acquired via semaphore waiting at ALL_COMMANDS_BIT;
+                // use COLOR_ATTACHMENT_OUTPUT_BIT instead of TOP_OF_PIPE_BIT so the
+                // layout transition is strictly ordered after the acquire semaphore wait.
+                texSrcStageFlags = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+                texSrcAccess = 0;
+            }
+
             VkImageMemoryBarrier imageMemoryBarrier = {};
             imageMemoryBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
             imageMemoryBarrier.image = interfaceTexture->vk;
-            imageMemoryBarrier.srcAccessMask = (texSrcStages != 0) ? (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT) : 0;
-            imageMemoryBarrier.dstAccessMask = dstAccessMask;
+            imageMemoryBarrier.srcAccessMask = texSrcAccess;
+            imageMemoryBarrier.dstAccessMask = texDstAccess;
             imageMemoryBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             imageMemoryBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            imageMemoryBarrier.oldLayout = toImageLayout(interfaceTexture->textureLayout);
-            imageMemoryBarrier.newLayout = toImageLayout(textureBarrier.layout);
+            imageMemoryBarrier.oldLayout = toImageLayout(oldLayoutEnum);
+            imageMemoryBarrier.newLayout = toImageLayout(newLayoutEnum);
             imageMemoryBarrier.subresourceRange.levelCount = interfaceTexture->desc.mipLevels;
             imageMemoryBarrier.subresourceRange.layerCount = interfaceTexture->desc.arraySize;
             imageMemoryBarrier.subresourceRange.aspectMask = toAspectFlags(interfaceTexture->imageFormat, interfaceTexture->desc.flags);
             imageMemoryBarriers.emplace_back(imageMemoryBarrier);
-            if ((texSrcStages == 0) && ((imageMemoryBarrier.oldLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) || !interfaceTexture->ownership)) {
-                // Swapchain image acquired via semaphore waiting at ALL_COMMANDS_BIT;
-                // use COLOR_ATTACHMENT_OUTPUT_BIT instead of TOP_OF_PIPE_BIT so the
-                // layout transition is strictly ordered after the acquire semaphore wait.
-                srcStageMask |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+
+            srcStageMask |= texSrcStageFlags;
+            dstStageMask |= texDstStageFlags;
+            if ((oldLayoutEnum == newLayoutEnum) && isReadOnlyTextureLayout(newLayoutEnum)) {
+                interfaceTexture->barrierStages = RenderBarrierStages(uint32_t(interfaceTexture->barrierStages) | uint32_t(stages));
             }
             else {
-                srcStageMask |= texSrcStages;
+                interfaceTexture->textureLayout = newLayoutEnum;
+                interfaceTexture->barrierStages = stages;
             }
-            interfaceTexture->textureLayout = textureBarrier.layout;
-            interfaceTexture->barrierStages = stages;
         }
         
         if (bufferMemoryBarriers.empty() && imageMemoryBarriers.empty()) {
             return;
         }
 
+        endActiveRenderPass();
+
         if (srcStageMask == 0) {
             srcStageMask = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        }
+        if (dstStageMask == 0) {
+            dstStageMask = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
         }
 
         vkCmdPipelineBarrier(vk, srcStageMask, dstStageMask, 0, 0, nullptr, uint32_t(bufferMemoryBarriers.size()), bufferMemoryBarriers.data(), uint32_t(imageMemoryBarriers.size()), imageMemoryBarriers.data());
@@ -5288,7 +5419,24 @@ namespace plume {
         return true;
     }
 
+    void VulkanDevice::waitIdle() {
+        if (vk == VK_NULL_HANDLE) {
+            return;
+        }
+        std::vector<std::unique_lock<std::mutex>> queueLocks;
+        for (VulkanQueueFamily &family : queueFamilies) {
+            for (VulkanQueue &queue : family.queues) {
+                if (queue.mutex != nullptr) {
+                    queueLocks.emplace_back(*queue.mutex);
+                }
+            }
+        }
+        vkDeviceWaitIdle(vk);
+    }
+
     void VulkanDevice::release() {
+        waitIdle();
+
         nullBuffer = nullptr; // force destruction before destroying allocator
 
         // Destroy all shared descriptor pools owned by this device so repeated
@@ -5500,7 +5648,9 @@ namespace plume {
     VulkanInterface::~VulkanInterface() {
         if (instance != nullptr) {
             vkDestroyInstance(instance, nullptr);
+            instance = VK_NULL_HANDLE;
         }
+        volkFinalize();
     }
 
     std::unique_ptr<RenderDevice> VulkanInterface::createDevice(const std::string &preferredDeviceName) {

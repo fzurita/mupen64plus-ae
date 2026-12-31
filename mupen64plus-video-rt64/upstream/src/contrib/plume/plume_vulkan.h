@@ -458,6 +458,7 @@ namespace plume {
         RenderSampleCounts getSampleCountsSupported(RenderFormat format) const override;
         bool loadPipelineCache(const char *path) override;
         bool savePipelineCache(const char *path) const override;
+        void waitIdle() override;
         void release();
         bool isValid() const;
         bool beginCapture() override;

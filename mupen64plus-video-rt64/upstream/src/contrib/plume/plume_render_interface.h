@@ -250,6 +250,7 @@ namespace plume {
         virtual RenderSampleCounts getSampleCountsSupported(RenderFormat format) const = 0;
         virtual bool loadPipelineCache(const char *path) { (void)path; return false; }
         virtual bool savePipelineCache(const char *path) const { (void)path; return false; }
+        virtual void waitIdle() { }
         virtual bool beginCapture() = 0;
         virtual bool endCapture() = 0;
     };
