@@ -98,7 +98,8 @@ public class AppData
         RICE("mupen64plus-video-rice"),
         GLN64("mupen64plus-video-gln64"),
         ANGRYLION("mupen64plus-video-angrylion-plus"),
-        PARALLEL("mupen64plus-video-parallel");
+        PARALLEL("mupen64plus-video-parallel"),
+        RT64("mupen64plus-video-rt64");
 
         String mPlugingLib;
 
@@ -141,6 +142,10 @@ public class AppData
             else if (pluginText.toLowerCase().contains("parallel"))
             {
                 return PARALLEL;
+            }
+            else if (pluginText.toLowerCase().contains("rt64"))
+            {
+                return RT64;
             }
             else if (TextUtils.isEmpty(pluginText) || pluginText.toLowerCase().contains("dummy"))
             {

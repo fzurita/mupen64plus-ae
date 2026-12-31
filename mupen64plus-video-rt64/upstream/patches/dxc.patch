@@ -1,0 +1,27 @@
+diff --git a/inc/dxcapi.h b/inc/dxcapi.h
+index 752041b..f43f89c 100644
+--- a/inc/dxcapi.h
++++ b/inc/dxcapi.h
+@@ -25,6 +25,22 @@
+ 
+ #ifdef _WIN32
+ 
++/* [IJIM pcWinDeploy mingw-xbuild] SAL annotations are not defined by
++ * mingw-w64's windows.h chain (_Maybenull_ census: the only SAL tokens
++ * in this header are _In_/_Out_/_Maybenull_). Define empty under
++ * non-MSVC so the declarations parse; MSVC keeps real SAL. */
++#if !defined(_MSC_VER)
++#ifndef _In_
++#define _In_
++#endif
++#ifndef _Out_
++#define _Out_
++#endif
++#ifndef _Maybenull_
++#define _Maybenull_
++#endif
++#endif
++
+ #ifndef CROSS_PLATFORM_UUIDOF
+ // Warning: This macro exists in WinAdapter.h as well
+ #define CROSS_PLATFORM_UUIDOF(interface, spec)                                 \

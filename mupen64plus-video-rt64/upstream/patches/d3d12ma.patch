@@ -1,0 +1,33 @@
+diff --git a/src/Common.h b/src/Common.h
+index 384c1a6..21436e5 100644
+--- a/src/Common.h
++++ b/src/Common.h
+@@ -28,7 +28,7 @@
+ #include <dxgi1_4.h>
+ #include <d3d12.h>
+ 
+-#include <Windows.h>
++#include <windows.h>
+ #include <wrl/client.h>
+ 
+ #include <iostream>
+diff --git a/src/D3D12MemAlloc.cpp b/src/D3D12MemAlloc.cpp
+index 6e93839..69d75a7 100644
+--- a/src/D3D12MemAlloc.cpp
++++ b/src/D3D12MemAlloc.cpp
+@@ -37,8 +37,15 @@
+ #ifndef _MSC_VER
+     #include <guiddef.h>
+     // guiddef.h must be included first.
++    /* [IJIM pcWinDeploy mingw-xbuild] dxguids.h does not exist in the
++     * mingw-w64 sysroot; d3d12.h carries the same DEFINE_GUID IID
++     * declarations (verified against /usr/x86_64-w64-mingw32/include). */
++#if defined(__MINGW32__)
++    #include <d3d12.h>
++#else
+     #include <dxguids.h>
+ #endif
++#endif
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+ ////////////////////////////////////////////////////////////////////////////////

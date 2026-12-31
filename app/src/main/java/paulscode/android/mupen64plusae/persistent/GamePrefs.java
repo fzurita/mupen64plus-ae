@@ -183,6 +183,8 @@ public class GamePrefs
 
     public final ParallelRdpPrefs parallelRdpPrefs;
 
+    public final Rt64Prefs rt64Prefs;
+
     /** True if the touchscreen is enabled. */
     public final boolean isTouchscreenEnabled;
 
@@ -500,7 +502,11 @@ public class GamePrefs
         //Video preferences for Parallel RDP
         parallelRdpPrefs = new ParallelRdpPrefs(context, emulationProfile);
 
-        boolean gliden64Widescreenhack = emulationProfile.get( "WidescreenHack", "False" ).equals("True") && videoPluginLib == AppData.VideoPlugin.GLIDEN64;
+        //Video preferences for RT64
+        rt64Prefs = new Rt64Prefs(context, emulationProfile);
+
+        boolean gliden64Widescreenhack = (emulationProfile.get( "WidescreenHack", "False" ).equals("True") && videoPluginLib == AppData.VideoPlugin.GLIDEN64)
+                || (rt64Prefs.aspectRatio == 1 && videoPluginLib == AppData.VideoPlugin.RT64);
 
         final String scaling = mPreferences.getString( "displayScalingGame", "default" );
         //Stretch screen if the GLideN64 wide screen hack is enabled and the current video plugin is GLideN64

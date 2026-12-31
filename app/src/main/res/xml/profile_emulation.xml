@@ -796,5 +796,105 @@
             android:summary="@string/parallel_native_res_text_rect_summary"/>
 
     </androidx.preference.PreferenceCategory>
+
+    <androidx.preference.PreferenceCategory
+        android:key="categoryRt64"
+        android:title="@string/categoryRt64_title" >
+
+        <paulscode.android.mupen64plusae.preference.CompatListPreference
+            android:defaultValue="@string/rt64_resolution_mode_default"
+            android:entries="@array/rt64_resolution_mode_entries"
+            android:entryValues="@array/rt64_resolution_mode_values"
+            android:key="rt64ResolutionMode"
+            android:summary="@string/selectedValue"
+            android:title="@string/rt64_resolution_mode_title" />
+        <paulscode.android.mupen64plusae.preference.SeekBarPreference
+            android:defaultValue="2"
+            android:key="rt64ResolutionScale"
+            android:title="@string/rt64_resolution_scale_title"
+            mupen64:maximumValue="4"
+            mupen64:minimumValue="1"
+            mupen64:stepSize="1"
+            mupen64:saveType="string"
+            mupen64:units="x" />
+        <paulscode.android.mupen64plusae.preference.CompatListPreference
+            android:defaultValue="@string/rt64_aspect_ratio_default"
+            android:entries="@array/rt64_aspect_ratio_entries"
+            android:entryValues="@array/rt64_aspect_ratio_values"
+            android:key="rt64AspectRatio"
+            android:summary="@string/selectedValue"
+            android:title="@string/rt64_aspect_ratio_title" />
+        <paulscode.android.mupen64plusae.preference.CompatListPreference
+            android:defaultValue="@string/rt64_antialiasing_default"
+            android:entries="@array/rt64_antialiasing_entries"
+            android:entryValues="@array/rt64_antialiasing_values"
+            android:key="rt64Antialiasing"
+            android:summary="@string/selectedValue"
+            android:title="@string/rt64_antialiasing_title" />
+        <paulscode.android.mupen64plusae.preference.CompatListPreference
+            android:defaultValue="@string/rt64_filtering_default"
+            android:entries="@array/rt64_filtering_entries"
+            android:entryValues="@array/rt64_filtering_values"
+            android:key="rt64Filtering"
+            android:summary="@string/selectedValue"
+            android:title="@string/rt64_filtering_title" />
+        <paulscode.android.mupen64plusae.preference.CompatListPreference
+            android:defaultValue="@string/rt64_display_buffering_default"
+            android:entries="@array/rt64_display_buffering_entries"
+            android:entryValues="@array/rt64_display_buffering_values"
+            android:key="rt64DisplayBuffering"
+            android:summary="@string/selectedValue"
+            android:title="@string/rt64_display_buffering_title" />
+        <paulscode.android.mupen64plusae.preference.CompatListPreference
+            android:defaultValue="@string/rt64_color_format_default"
+            android:entries="@array/rt64_color_format_entries"
+            android:entryValues="@array/rt64_color_format_values"
+            android:key="rt64InternalColorFormat"
+            android:summary="@string/selectedValue"
+            android:title="@string/rt64_color_format_title" />
+        <paulscode.android.mupen64plusae.preference.StringCheckBoxPreference
+            android:defaultValue="True"
+            android:key="rt64ThreePointFiltering"
+            android:title="@string/rt64_three_point_filtering_title" />
+        <paulscode.android.mupen64plusae.preference.CompatListPreference
+            android:defaultValue="@string/rt64_upscale_2d_default"
+            android:entries="@array/rt64_upscale_2d_entries"
+            android:entryValues="@array/rt64_upscale_2d_values"
+            android:key="rt64Upscale2D"
+            android:summary="@string/selectedValue"
+            android:title="@string/rt64_upscale_2d_title" />
+        <paulscode.android.mupen64plusae.preference.StringCheckBoxPreference
+            android:defaultValue="False"
+            android:key="rt64RemoveBlackBorders"
+            android:title="@string/rt64_remove_black_borders_title" />
+        <paulscode.android.mupen64plusae.preference.CompatListPreference
+            android:defaultValue="@string/rt64_refresh_rate_default"
+            android:entries="@array/rt64_refresh_rate_entries"
+            android:entryValues="@array/rt64_refresh_rate_values"
+            android:key="rt64RefreshRate"
+            android:summary="@string/selectedValue"
+            android:title="@string/rt64_refresh_rate_title" />
+        <paulscode.android.mupen64plusae.preference.SeekBarPreference
+            android:defaultValue="60"
+            android:key="rt64RefreshRateTarget"
+            android:title="@string/rt64_refresh_rate_target_title"
+            mupen64:maximumValue="240"
+            mupen64:minimumValue="30"
+            mupen64:stepSize="5"
+            mupen64:saveType="string"
+            mupen64:units="Hz" />
+        <paulscode.android.mupen64plusae.preference.CompatListPreference
+            android:defaultValue="@string/rt64_present_fit_default"
+            android:entries="@array/rt64_present_fit_entries"
+            android:entryValues="@array/rt64_present_fit_values"
+            android:key="rt64PresentFit"
+            android:summary="@string/selectedValue"
+            android:title="@string/rt64_present_fit_title" />
+        <paulscode.android.mupen64plusae.preference.StringCheckBoxPreference
+            android:defaultValue="True"
+            android:key="rt64Deinterlace"
+            android:title="@string/rt64_deinterlace_title" />
+
+    </androidx.preference.PreferenceCategory>
        
 </androidx.preference.PreferenceScreen>

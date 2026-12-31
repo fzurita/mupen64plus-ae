@@ -1421,8 +1421,10 @@ public class CoreService extends Service implements CoreInterface.OnFpsChangedLi
             // resolution here. In direct SurfaceView mode (no post-processing shaders), GameActivity
             // hands the SurfaceView's Surface straight to ae-bridge, avoiding an offscreen
             // SurfaceTexture + ShaderDrawer pass altogether.
-            mDirectSurfaceMode = ShaderLoader.isDirectSurfaceEligible(
-                    mGlobalPrefs.getShaderPasses(), mGlobalPrefs.shaderScaleFactor);
+            mDirectSurfaceMode =
+                    mGamePrefs.videoPluginLib != AppData.VideoPlugin.RT64 &&
+                    ShaderLoader.isDirectSurfaceEligible(
+                            mGlobalPrefs.getShaderPasses(), mGlobalPrefs.shaderScaleFactor);
             mCoreInterface.setFramePacingEnabled(mDirectSurfaceMode);
             if (!mDirectSurfaceMode && mPixelBuffer == null) {
                 mPixelBuffer = new PixelBuffer(mVideoRenderWidth, mVideoRenderHeight);

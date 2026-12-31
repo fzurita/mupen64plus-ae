@@ -1,0 +1,13 @@
+diff --git a/imgui.cpp b/imgui.cpp
+index ef9ca7f..98ba614 100644
+--- a/imgui.cpp
++++ b/imgui.cpp
+@@ -1284,7 +1284,7 @@ static tm* localtime_r(const time_t* timep, tm* result) { return localtime_s(res
+ #define NOMINMAX
+ #endif
+ #ifndef __MINGW32__
+-#include <Windows.h>        // _wfopen, OpenClipboard
++#include <windows.h>        // _wfopen, OpenClipboard
+ #else
+ #include <windows.h>
+ #endif

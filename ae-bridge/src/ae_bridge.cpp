@@ -2,6 +2,9 @@
 #include "ae_bridge.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#define VK_USE_PLATFORM_ANDROID_KHR
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <android/log.h>
@@ -43,8 +46,11 @@ static ANativeWindow* bound_window = nullptr;
 std::mutex nativeWindowAccess;
 static std::condition_variable surfaceDetachedCv;
 int isGLES2 = 1;
+bool isVulkanMode = false;
 bool new_surface = false;
 static bool detach_surface = false;
+static void* vulkanLibHandle = nullptr;
+static PFN_vkGetInstanceProcAddr pfnVkGetInstanceProcAddr = nullptr;
 int FPSRecalcPeriod = 0;
 uint32_t frameCount = 0;
 int64_t oldTime;
@@ -824,6 +830,7 @@ extern DECLSPEC m64p_error VidExtFuncInit()
     oldTime = (int64_t) spec.tv_sec * 1000000000LL + spec.tv_nsec;
     isPaused.store(false, std::memory_order_release);
     isGLES2 = 1;
+    isVulkanMode = false;
     oldVsync = -1;
     resetDirectFramePacer();
     directPacerResetRequested.store(false, std::memory_order_release);
@@ -862,6 +869,27 @@ extern DECLSPEC m64p_error VidExtFuncListRates(m64p_2d_size, int *, int *)
 
 extern DECLSPEC m64p_error VidExtFuncSetMode(int Width, int Height, int BitsPerPixel, int ScreenMode, int Flags)
 {
+	if (isVulkanMode) {
+		// Wait for the native window to be set before continuing
+		for (int waitAttempts = 0; waitAttempts < 5000; ++waitAttempts) {
+			{
+				std::unique_lock<std::mutex> guard(nativeWindowAccess);
+				if (native_window != nullptr) {
+					new_surface = false;
+					LOGI("VidExtFuncSetMode (Vulkan): Native window ready (%dx%d)", Width, Height);
+					return M64ERR_SUCCESS;
+				}
+				if (surfaceWaitCancelled) {
+					LOGW("VidExtFuncSetMode (Vulkan): Aborting wait for native window due to shutdown");
+					return M64ERR_INVALID_STATE;
+				}
+			}
+			usleep(1000);
+		}
+		LOGE("VidExtFuncSetMode (Vulkan): Timed out waiting for native window");
+		return M64ERR_INVALID_STATE;
+	}
+
 	{
 		std::unique_lock<std::mutex> guard(nativeWindowAccess);
 
@@ -1190,7 +1218,7 @@ extern DECLSPEC m64p_error VidExtFuncGLSwapBuf()
 {
 	std::unique_lock<std::mutex> guard(nativeWindowAccess);
 
-	if (display != EGL_NO_DISPLAY)
+	if (!isVulkanMode && display != EGL_NO_DISPLAY)
 	{
 		if (detach_surface) {
 			detach_surface = false;
@@ -1453,6 +1481,7 @@ extern DECLSPEC m64p_error VidExtFuncQuit()
 
 	new_surface = false;
 	detach_surface = false;
+	isVulkanMode = false;
 	isPaused.store(false, std::memory_order_release);
 	oldVsync = -1;
 	resetDirectFramePacer();
@@ -1475,19 +1504,95 @@ extern DECLSPEC uint32_t VidExtFuncGLGetDefaultFramebuffer(void)
 
 extern DECLSPEC m64p_error VidExtFuncInitWithRenderMode(m64p_render_mode RenderMode)
 {
-    if (RenderMode == M64P_RENDER_VULKAN)
+    if (RenderMode == M64P_RENDER_VULKAN) {
+        std::unique_lock<std::mutex> guard(nativeWindowAccess);
+        frameCount = 0;
+        struct timespec spec;
+        clock_gettime(CLOCK_MONOTONIC, &spec);
+        oldTime = (int64_t) spec.tv_sec * 1000000000LL + spec.tv_nsec;
+        isPaused.store(false, std::memory_order_release);
+        isVulkanMode = true;
+        detach_surface = false;
+        surfaceWaitCancelled = false;
+        surface = EGL_NO_SURFACE;
+        context = EGL_NO_CONTEXT;
+        display = EGL_NO_DISPLAY;
+        LOGI("VidExtFuncInitWithRenderMode: Initialized Vulkan render mode");
         return M64ERR_SUCCESS;
+    }
     return VidExtFuncInit();
 }
 
 extern DECLSPEC m64p_error VidExtFuncVKGetSurface(void** Surface, void* Instance)
 {
-    return M64ERR_UNSUPPORTED;
+    if (!isVulkanMode || Surface == nullptr || Instance == nullptr) {
+        return M64ERR_INVALID_STATE;
+    }
+
+    if (pfnVkGetInstanceProcAddr == nullptr) {
+        if (vulkanLibHandle == nullptr) {
+            vulkanLibHandle = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+            if (vulkanLibHandle == nullptr) {
+                vulkanLibHandle = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+            }
+        }
+        if (vulkanLibHandle != nullptr) {
+            pfnVkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+                dlsym(vulkanLibHandle, "vkGetInstanceProcAddr"));
+        }
+        if (pfnVkGetInstanceProcAddr == nullptr) {
+            LOGE("VidExtFuncVKGetSurface: Failed to load libvulkan.so / vkGetInstanceProcAddr");
+            return M64ERR_SYSTEM_FAIL;
+        }
+    }
+
+    VkInstance vkInstance = reinterpret_cast<VkInstance>(Instance);
+    auto createAndroidSurface = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(
+        pfnVkGetInstanceProcAddr(vkInstance, "vkCreateAndroidSurfaceKHR"));
+    if (createAndroidSurface == nullptr) {
+        LOGE("VidExtFuncVKGetSurface: vkCreateAndroidSurfaceKHR not found");
+        return M64ERR_UNSUPPORTED;
+    }
+
+    std::unique_lock<std::mutex> guard(nativeWindowAccess);
+    if (native_window == nullptr) {
+        LOGE("VidExtFuncVKGetSurface: native_window is null");
+        return M64ERR_INVALID_STATE;
+    }
+
+    VkAndroidSurfaceCreateInfoKHR createInfo = {};
+    createInfo.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+    createInfo.pNext = nullptr;
+    createInfo.flags = 0;
+    createInfo.window = native_window;
+
+    VkSurfaceKHR vkSurface = VK_NULL_HANDLE;
+    VkResult res = createAndroidSurface(vkInstance, &createInfo, nullptr, &vkSurface);
+    if (res != VK_SUCCESS || vkSurface == VK_NULL_HANDLE) {
+        LOGE("VidExtFuncVKGetSurface: vkCreateAndroidSurfaceKHR failed (%d)", res);
+        return M64ERR_SYSTEM_FAIL;
+    }
+
+    // Write full 64-bit VkSurfaceKHR handle (important on 32-bit Android ABIs
+    // where sizeof(void*) == 4 but sizeof(VkSurfaceKHR) == 8).
+    *reinterpret_cast<VkSurfaceKHR*>(Surface) = vkSurface;
+    return M64ERR_SUCCESS;
 }
 
 extern DECLSPEC m64p_error VidExtFuncVKGetInstanceExtensions(const char** Extensions[], uint32_t* NumExtensions)
 {
-    return M64ERR_UNSUPPORTED;
+    if (!isVulkanMode || Extensions == nullptr || NumExtensions == nullptr) {
+        return M64ERR_INVALID_STATE;
+    }
+
+    static const char* kAndroidVulkanExtensions[] = {
+        VK_KHR_SURFACE_EXTENSION_NAME,
+        VK_KHR_ANDROID_SURFACE_EXTENSION_NAME
+    };
+
+    *Extensions = kAndroidVulkanExtensions;
+    *NumExtensions = 2;
+    return M64ERR_SUCCESS;
 }
 
 extern "C" DECLSPEC void FPSEnabled(int recalc)

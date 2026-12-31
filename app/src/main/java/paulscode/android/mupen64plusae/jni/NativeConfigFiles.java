@@ -348,6 +348,25 @@ class NativeConfigFiles
         mupen64plus_cfg.put( "Video-Parallel", "NativeTextLOD", boolToNum(game.parallelRdpPrefs.nativeTextLod));
         mupen64plus_cfg.put( "Video-Parallel", "NativeTextRECT", boolToNum(game.parallelRdpPrefs.nativeResTextRect));
 
+        mupen64plus_cfg.put( "Video-RT64", "ScreenWidth", String.valueOf( renderWidth ) );
+        mupen64plus_cfg.put( "Video-RT64", "ScreenHeight", String.valueOf( renderHeight ) );
+        mupen64plus_cfg.put( "Video-RT64", "Fullscreen", boolToNum(game.rt64Prefs.fullscreen) );
+        mupen64plus_cfg.put( "Video-RT64", "ResolutionMode", String.valueOf(game.rt64Prefs.resolutionMode) );
+        mupen64plus_cfg.put( "Video-RT64", "ResolutionScale", String.valueOf(game.rt64Prefs.resolutionScale) );
+        mupen64plus_cfg.put( "Video-RT64", "AspectRatio", String.valueOf(game.rt64Prefs.aspectRatio) );
+        mupen64plus_cfg.put( "Video-RT64", "Antialiasing", String.valueOf(game.rt64Prefs.antialiasing) );
+        mupen64plus_cfg.put( "Video-RT64", "Filtering", String.valueOf(game.rt64Prefs.filtering) );
+        mupen64plus_cfg.put( "Video-RT64", "DisplayBuffering", String.valueOf(game.rt64Prefs.displayBuffering) );
+        mupen64plus_cfg.put( "Video-RT64", "InternalColorFormat", String.valueOf(game.rt64Prefs.internalColorFormat) );
+        mupen64plus_cfg.put( "Video-RT64", "ThreePointFiltering", boolToNum(game.rt64Prefs.threePointFiltering) );
+        mupen64plus_cfg.put( "Video-RT64", "Upscale2D", String.valueOf(game.rt64Prefs.upscale2D) );
+        mupen64plus_cfg.put( "Video-RT64", "RemoveBlackBorders", boolToNum(game.rt64Prefs.removeBlackBorders) );
+        mupen64plus_cfg.put( "Video-RT64", "RefreshRate", String.valueOf(game.rt64Prefs.refreshRate) );
+        mupen64plus_cfg.put( "Video-RT64", "RefreshRateTarget", String.valueOf(game.rt64Prefs.refreshRateTarget) );
+        mupen64plus_cfg.put( "Video-RT64", "DisplayRefreshRate", String.valueOf(game.rt64Prefs.displayRefreshRate) );
+        mupen64plus_cfg.put( "Video-RT64", "PresentFit", String.valueOf(game.rt64Prefs.presentFit) );
+        mupen64plus_cfg.put( "Video-RT64", "Deinterlace", boolToNum(game.rt64Prefs.deinterlace) );
+
         gln64_conf.save();
         glide64_conf.save();
         return mupen64plus_cfg.save();

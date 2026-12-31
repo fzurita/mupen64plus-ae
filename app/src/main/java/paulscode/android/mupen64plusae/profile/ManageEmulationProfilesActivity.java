@@ -118,6 +118,7 @@ public class ManageEmulationProfilesActivity extends ManageProfilesActivity
 
         if (!supportsParallelRdp) {
             profileList.add(new Profile(true, "Parallel", ""));
+            profileList.add(new Profile(true, "RT64", ""));
         }
         return profileList;
     }

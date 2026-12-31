@@ -486,8 +486,20 @@ public class GameActivity extends AppCompatActivity implements PromptConfirmList
         mGameSurface.setFramePacingEnabled(true);
         mGameSurface.setFramePacingBypassSupplier(
                 () -> mCoreFragment != null && mCoreFragment.isFramePacingBypassed());
-        final boolean directSurfaceMode = ShaderLoader.isDirectSurfaceEligible(
-                mGlobalPrefs.getShaderPasses(), mGlobalPrefs.shaderScaleFactor);
+        if (mGamePrefs.videoPluginLib == AppData.VideoPlugin.RT64) {
+            final int rt64RateMode = mGamePrefs.rt64Prefs.refreshRate;
+            if (rt64RateMode == 1) {
+                mGameSurface.setTargetFrameRate((float) mGamePrefs.rt64Prefs.displayRefreshRate);
+            } else if (rt64RateMode == 2) {
+                final int clampedTarget = Math.min(mGamePrefs.rt64Prefs.refreshRateTarget,
+                        mGamePrefs.rt64Prefs.displayRefreshRate);
+                mGameSurface.setTargetFrameRate((float) clampedTarget);
+            }
+        }
+        final boolean directSurfaceMode =
+                mGamePrefs.videoPluginLib != AppData.VideoPlugin.RT64 &&
+                ShaderLoader.isDirectSurfaceEligible(
+                        mGlobalPrefs.getShaderPasses(), mGlobalPrefs.shaderScaleFactor);
         mGameSurface.setDirectSurfaceMode(directSurfaceMode, new GameSurface.DirectSurfaceListener() {
             @Override
             public void onDirectSurfaceCreated(Surface surface) {
@@ -639,7 +651,9 @@ public class GameActivity extends AppCompatActivity implements PromptConfirmList
             boolean atBaselineSpeed = (mCoreFragment.getEffectiveSpeed() == CoreFragment.BASELINE_SPEED);
 
             int fps;
-            if (!mGameSurface.isDirectSurfaceMode() && atBaselineSpeed) {
+            if (mGamePrefs.videoPluginLib == AppData.VideoPlugin.RT64 && !mGameSurface.isDirectSurfaceMode() && atBaselineSpeed) {
+                fps = (shaderFps > 0.0f) ? Math.round(shaderFps) : newValue;
+            } else if (!mGameSurface.isDirectSurfaceMode() && atBaselineSpeed) {
                 fps = Math.min((int)shaderFps, newValue);
             } else {
                 fps = newValue;

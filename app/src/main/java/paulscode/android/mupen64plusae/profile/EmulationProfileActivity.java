@@ -56,6 +56,7 @@ public class EmulationProfileActivity extends ProfileActivity
     private static final String CATEGORY_GLIDEN64_GAMMA = "categoryGliden64Gamma";
     private static final String CATEGORY_ANGRYLION = "categoryAngrylion";
     private static final String CATEGORY_PARALLEL = "categoryParallel";
+    private static final String CATEGORY_RT64 = "categoryRt64";
 
     private static final String RSP_PLUGIN = "rspSetting";
     private static final String VIDEO_PLUGIN = "videoPlugin";
@@ -67,6 +68,7 @@ public class EmulationProfileActivity extends ProfileActivity
     private static final String LIBGLN64_SO = "gln64";
     private static final String LIBANGRYLION_SO = "angrylion-plus";
     private static final String LIBPARALLEL_SO = "parallel";
+    private static final String LIBRT64_SO = "rt64";
 
     private String mCurrentVideoPlugin = null;
     
@@ -130,6 +132,7 @@ public class EmulationProfileActivity extends ProfileActivity
         PreferenceCategory categoryGliden64Gamma = (PreferenceCategory) findPreference( CATEGORY_GLIDEN64_GAMMA );
         PreferenceCategory categoryAngrylion = (PreferenceCategory) findPreference( CATEGORY_ANGRYLION );
         PreferenceCategory categoryParallel = (PreferenceCategory) findPreference( CATEGORY_PARALLEL );
+        PreferenceCategory categoryRt64 = (PreferenceCategory) findPreference( CATEGORY_RT64 );
 
         CompatListPreference preferenceRspPlugin = (CompatListPreference) findPreference( RSP_PLUGIN );
         CompatListPreference preferenceVideoPlugin = (CompatListPreference) findPreference( VIDEO_PLUGIN );
@@ -176,6 +179,13 @@ public class EmulationProfileActivity extends ProfileActivity
             {
                 videoEntriesArray.remove(parallelIndex);
                 videoValuesArray.remove("parallel");
+            }
+
+            int rt64Index = videoEntriesArray.indexOf(getText(R.string.videoPlugin_entryRt64));
+            if(rt64Index != -1)
+            {
+                videoEntriesArray.remove(rt64Index);
+                videoValuesArray.remove("rt64");
             }
 
             preferenceVideoPlugin.setEntries(videoEntriesArray.toArray(new CharSequence[0]));
@@ -246,6 +256,18 @@ public class EmulationProfileActivity extends ProfileActivity
             else
             {
                 screenRoot.removePreference( categoryParallel );
+            }
+        }
+
+        if(categoryRt64 != null)
+        {
+            if( LIBRT64_SO.equals( videoPlugin ) )
+            {
+                screenRoot.addPreference( categoryRt64 );
+            }
+            else
+            {
+                screenRoot.removePreference( categoryRt64 );
             }
         }
 
@@ -385,6 +407,11 @@ public class EmulationProfileActivity extends ProfileActivity
                 if(value.toLowerCase().contains("parallel"))
                 {
                     value = LIBPARALLEL_SO;
+                }
+
+                if(value.toLowerCase().contains("rt64"))
+                {
+                    value = LIBRT64_SO;
                 }
             }
         }

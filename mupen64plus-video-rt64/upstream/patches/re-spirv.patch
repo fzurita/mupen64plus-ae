@@ -1,0 +1,17 @@
+diff --git a/re-spirv.cpp b/re-spirv.cpp
+index 26f70e5..dd802c5 100644
+--- a/re-spirv.cpp
++++ b/re-spirv.cpp
+@@ -17,6 +17,12 @@
+ 
+ #include "spirv/unified1/spirv.h"
+ 
++#if defined(__MINGW32__)
++/* [IJIM pcWinDeploy mingw-xbuild] Avoid MinGW static emutls heap-corruption
++ * race on thread_local scratch vectors across RT64 shader compiler threads. */
++#define thread_local
++#endif
++
+ namespace respv {
+     // Common.
+     

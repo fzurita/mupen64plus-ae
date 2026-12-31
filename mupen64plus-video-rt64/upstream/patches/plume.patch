@@ -1,0 +1,404 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0789c20..6bb792b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -29,13 +29,13 @@ endif()
+ 
+ # Enable SDL Vulkan support
+ if(PLUME_SDL_VULKAN_ENABLED)
+-    if (NOT TARGET SDL2::SDL2)
+-        find_package(SDL2 REQUIRED)
++    if (NOT TARGET SDL3::SDL3)
++        find_package(SDL3 REQUIRED)
+     else()
+-        set(SDL2_INCLUDE_DIRS "$<TARGET_PROPERTY:SDL2::SDL2,INTERFACE_INCLUDE_DIRECTORIES>")
++        set(SDL3_INCLUDE_DIRS "$<TARGET_PROPERTY:SDL3::SDL3,INTERFACE_INCLUDE_DIRECTORIES>")
+     endif()
+ 
+-    message(STATUS "Plume - Building with SDL2_INCLUDE_DIRS: ${SDL2_INCLUDE_DIRS}")
++    message(STATUS "Plume - Building with SDL3_INCLUDE_DIRS: ${SDL3_INCLUDE_DIRS}")
+ endif()
+ 
+ # Enable D3D12 Agility SDK support
+@@ -91,7 +91,7 @@ endif()
+ 
+ if(PLUME_SDL_VULKAN_ENABLED)
+     target_compile_definitions(plume PUBLIC PLUME_SDL_VULKAN_ENABLED)
+-    target_include_directories(plume PUBLIC ${SDL2_INCLUDE_DIRS})
++    target_include_directories(plume PUBLIC ${SDL3_INCLUDE_DIRS})
+ endif()
+ 
+ if(PLUME_D3D12_AGILITY_SDK_ENABLED)
+diff --git a/plume_d3d12.cpp b/plume_d3d12.cpp
+index 2cdcf18..3cd230e 100644
+--- a/plume_d3d12.cpp
++++ b/plume_d3d12.cpp
+@@ -474,7 +474,15 @@ namespace plume {
+         case RenderHeapType::READBACK:
+             return D3D12_HEAP_TYPE_READBACK;
+         case RenderHeapType::GPU_UPLOAD:
++#if defined(__MINGW32__)
++            /* [IJIM pcWinDeploy mingw-xbuild] D3D12_HEAP_TYPE_GPU_UPLOAD
++             * is an Agility-SDK enum absent from mingw-w64's d3d12.h.
++             * UPLOAD is the classic equivalent and the very fallback
++             * plume itself selects via gpuUploadHeapFallback below. */
++            return D3D12_HEAP_TYPE_UPLOAD;
++#else
+             return D3D12_HEAP_TYPE_GPU_UPLOAD;
++#endif
+         default:
+             assert(false && "Unknown heap type.");
+             return D3D12_HEAP_TYPE_DEFAULT;
+diff --git a/plume_render_interface_types.h b/plume_render_interface_types.h
+index 9dcfedf..3af6e46 100644
+--- a/plume_render_interface_types.h
++++ b/plume_render_interface_types.h
+@@ -16,7 +16,10 @@
+ #include <cstdint>
+ 
+ #if defined(_WIN64)
+-#include <Windows.h>
++/* [IJIM pcWinDeploy mingw-xbuild] lowercase: MinGW sysroot header is
++ * windows.h; the MSVC filesystem is case-insensitive so native builds
++ * are unaffected. */
++#include <windows.h>
+ #elif defined(__ANDROID__)
+ #include "android/native_window.h"
+ #elif defined(__linux__) && !defined(PLUME_SDL_VULKAN_ENABLED)
+@@ -30,7 +33,7 @@
+ #endif
+ 
+ #ifdef PLUME_SDL_VULKAN_ENABLED
+-#include <SDL_vulkan.h>
++#include <SDL3/SDL_vulkan.h>
+ #endif
+ 
+ namespace plume {
+@@ -1143,6 +1146,10 @@ namespace plume {
+         RenderWindow renderWindow = {};
+         RenderFormat format = RenderFormat::UNKNOWN;
+         uint32_t textureCount = 0;
++        // [IJIM offline] Headless-surface swap chain: images are render
++        // targets only (never presented to a display); TRANSFER_SRC is
++        // added so the final image can be copied to a readback buffer.
++        bool headless = false;
+ 
+         // The capability for presentWait must be supported by the RenderDevice.
+         bool enablePresentWait = false;
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+index f1dd503..fdf4f06 100644
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -13,7 +13,12 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <climits>
++#include <cstdio>
++#include <cstdlib>
++#include <mutex>
++#include <string>
+ #include <unordered_map>
++#include <vector>
+ 
+ #if DLSS_ENABLED
+ #   include "render/plume_dlss.h"
+@@ -27,7 +32,81 @@
+ // TODO:
+ // - Fix resource pools.
+ 
++#if defined(__MINGW32__)
++/* [IJIM pcWinDeploy mingw-xbuild] MinGW static libgcc/emutls has a known
++ * __cxa_thread_atexit/emutls heap-corruption race when multiple short-lived
++ * std::threads construct/destroy thread_local std::vectors concurrently (as in
++ * RT64's RasterShaderUber pipeline workers). These are pure scratch buffers;
++ * using plain stack locals under MinGW avoids emutls completely. */
++#define thread_local
++#endif
++
+ namespace plume {
++    // IJIM descPool lane: descriptor-pool census counters (env-gated logging).
++    static uint64_t ijimDescPoolSeq = 0;
++    static uint64_t ijimDescPoolLive = 0;
++    static uint64_t ijimDescSetSeq = 0;
++
++    // IJIM descPool lane: shared multi-set descriptor pools. Upstream plume
++    // creates one VkDescriptorPool (maxSets=1) per descriptor set; Naboo
++    // door walks retain ~3100 such pools, and Dozen's per-pool D3D12
++    // descriptor-heap allocation (D3DKMTCreateAllocation2) blocks forever
++    // in the WSL NVIDIA driver. Allocate non-boundless sets from shared
++    // pools of up to 512 sets keyed by descriptor-type signature, growing
++    // on VK_ERROR_OUT_OF_POOL_MEMORY; free sets individually on destroy.
++    // Pools are leaked at device teardown (process-lifetime cache).
++    static std::mutex ijimSharedPoolMutex;
++    static std::unordered_map<void *, std::unordered_map<std::string, std::vector<VkDescriptorPool>>> ijimSharedPools;
++    static const uint32_t ijimSharedPoolMaxSets = 512;
++
++    static std::string ijimPoolSignature(const std::unordered_map<VkDescriptorType, uint32_t> &typeCounts) {
++        std::vector<std::pair<uint32_t, uint32_t>> entries;
++        for (auto &it : typeCounts) entries.emplace_back(it.first, it.second);
++        std::sort(entries.begin(), entries.end());
++        std::string sig;
++        for (auto &e : entries) { sig += std::to_string(e.first); sig += ':'; sig += std::to_string(e.second); sig += ','; }
++        return sig;
++    }
++
++    // Try to allocate one set from the shared pools for this signature.
++    // Returns VK_SUCCESS with *outPool set, or a failure VkResult.
++    static VkResult ijimAllocateShared(VulkanDevice *device, const std::unordered_map<VkDescriptorType, uint32_t> &typeCounts, VkDescriptorSetLayout layout, VkDescriptorSet *outSet, VkDescriptorPool *outPool) {
++        const std::string sig = ijimPoolSignature(typeCounts);
++        auto &byDevice = ijimSharedPools[(void *)device];
++        auto &pools = byDevice[sig];
++        VkDescriptorSetAllocateInfo allocInfo = {};
++        allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
++        allocInfo.pSetLayouts = &layout;
++        allocInfo.descriptorSetCount = 1;
++        for (size_t i = 0; i < pools.size(); i++) {
++            allocInfo.descriptorPool = pools[i];
++            VkResult res = vkAllocateDescriptorSets(device->vk, &allocInfo, outSet);
++            if (res == VK_SUCCESS) { *outPool = pools[i]; return res; }
++            if (res != VK_ERROR_OUT_OF_POOL_MEMORY) return res;
++        }
++        // Grow: create a new shared pool sized for maxSets sets.
++        std::vector<VkDescriptorPoolSize> sizes;
++        for (auto &it : typeCounts) {
++            VkDescriptorPoolSize ps = {};
++            ps.type = it.first;
++            ps.descriptorCount = it.second * ijimSharedPoolMaxSets;
++            sizes.push_back(ps);
++        }
++        VkDescriptorPoolCreateInfo poolInfo = {};
++        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
++        poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
++        poolInfo.maxSets = ijimSharedPoolMaxSets;
++        poolInfo.pPoolSizes = !sizes.empty() ? sizes.data() : nullptr;
++        poolInfo.poolSizeCount = uint32_t(sizes.size());
++        VkDescriptorPool pool = VK_NULL_HANDLE;
++        VkResult res = vkCreateDescriptorPool(device->vk, &poolInfo, nullptr, &pool);
++        if (res != VK_SUCCESS) return res;
++        pools.push_back(pool);
++        allocInfo.descriptorPool = pool;
++        res = vkAllocateDescriptorSets(device->vk, &allocInfo, outSet);
++        if (res == VK_SUCCESS) *outPool = pool;
++        return res;
++    }
+     // Backend constants.
+ 
+     // Required buffer alignment for acceleration structures.
+@@ -1910,6 +1989,30 @@ namespace plume {
+ 
+         setLayout = new VulkanDescriptorSetLayout(device, desc);
+ 
++        // IJIM descPool lane: shared pools for non-boundless sets (default
++        // ON; IJIM_DESC_SHARED=0 restores the per-set pool upstream path).
++        static const bool ijimSharedEnabled = []() {
++            const char *e = getenv("IJIM_DESC_SHARED");
++            return (e == nullptr) || (e[0] != '0');
++        }();
++        if (ijimSharedEnabled && !desc.lastRangeIsBoundless) {
++            VkResult sres;
++            {
++                std::lock_guard<std::mutex> lock(ijimSharedPoolMutex);
++                sres = ijimAllocateShared(device, typeCounts, setLayout->vk, &vk, &descriptorPool);
++            }
++            static const bool ijimDescTraceS = (getenv("IJIM_DESC_TRACE") != nullptr);
++            if (ijimDescTraceS) {
++                fprintf(stderr, "[descpool] ALLOCSET-SHARED#%llu res=0x%X\n", (unsigned long long)++ijimDescSetSeq, sres);
++                fflush(stderr);
++            }
++            if (sres != VK_SUCCESS) {
++                fprintf(stderr, "vkAllocateDescriptorSets (shared) failed with error code 0x%X.\n", sres);
++            }
++            sharedPool = (sres == VK_SUCCESS);
++            return;
++        }
++
+         descriptorPool = createDescriptorPool(device, typeCounts, desc.lastRangeIsBoundless);
+         if (descriptorPool == VK_NULL_HANDLE) {
+             return;
+@@ -1930,6 +2033,11 @@ namespace plume {
+         }
+ 
+         VkResult res = vkAllocateDescriptorSets(device->vk, &allocateInfo, &vk);
++        static const bool ijimDescTraceA = (getenv("IJIM_DESC_TRACE") != nullptr);
++        if (ijimDescTraceA) {
++            fprintf(stderr, "[descpool] ALLOCSET#%llu res=0x%X live=%llu\n", (unsigned long long)++ijimDescSetSeq, res, (unsigned long long)ijimDescPoolLive);
++            fflush(stderr);
++        }
+         if (res != VK_SUCCESS) {
+             fprintf(stderr, "vkAllocateDescriptorSets failed with error code 0x%X.\n", res);
+             return;
+@@ -1938,7 +2046,16 @@ namespace plume {
+ 
+     VulkanDescriptorSet::~VulkanDescriptorSet() {
+         if (descriptorPool != VK_NULL_HANDLE) {
+-            vkDestroyDescriptorPool(device->vk, descriptorPool, nullptr);
++            static const bool descTraceD = (getenv("IJIM_DESC_TRACE") != nullptr);
++            if (descTraceD) { fprintf(stderr, "[descpool] DESTROY live=%llu shared=%d\n", (unsigned long long)ijimDescPoolLive, (int)sharedPool); fflush(stderr); }
++            ijimDescPoolLive--;
++            if (sharedPool && (vk != VK_NULL_HANDLE)) {
++                std::lock_guard<std::mutex> lock(ijimSharedPoolMutex);
++                vkFreeDescriptorSets(device->vk, descriptorPool, 1, &vk);
++            }
++            else {
++                vkDestroyDescriptorPool(device->vk, descriptorPool, nullptr);
++            }
+         }
+ 
+         delete setLayout;
+@@ -2061,8 +2178,22 @@ namespace plume {
+             poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+         }
+ 
++        // IJIM descPool lane: env-gated pool census (IJIM_DESC_TRACE=1).
++        static const bool descTrace = (getenv("IJIM_DESC_TRACE") != nullptr);
++        const uint64_t seq = ++ijimDescPoolSeq;
++        if (descTrace) {
++            fprintf(stderr, "[descpool] CREATE#%llu ENTER maxSets=%u boundless=%d sizes=", (unsigned long long)seq, poolInfo.maxSets, (int)lastRangeIsBoundless);
++            for (auto &ps : poolSizes) fprintf(stderr, " t%u:%u", ps.type, ps.descriptorCount);
++            fprintf(stderr, " live=%llu\n", (unsigned long long)ijimDescPoolLive);
++            fflush(stderr);
++        }
+         VkResult res = vkCreateDescriptorPool(device->vk, &poolInfo, nullptr, &descriptorPool);
++        if (descTrace) {
++            fprintf(stderr, "[descpool] CREATE#%llu EXIT res=0x%X\n", (unsigned long long)seq, res);
++            fflush(stderr);
++        }
+         if (res == VK_SUCCESS) {
++            ijimDescPoolLive++;
+             return descriptorPool;
+         }
+         else {
+@@ -2097,8 +2228,8 @@ namespace plume {
+         }
+ #   elif defined(PLUME_SDL_VULKAN_ENABLED)
+         VulkanInterface *renderInterface = commandQueue->device->renderInterface;
+-        SDL_bool sdlRes = SDL_Vulkan_CreateSurface(desc.renderWindow, renderInterface->instance, &surface);
+-        if (sdlRes == SDL_FALSE) {
++        bool sdlRes = SDL_Vulkan_CreateSurface(desc.renderWindow, renderInterface->instance, nullptr, &surface);
++        if (!sdlRes) {
+             fprintf(stderr, "SDL_Vulkan_CreateSurface failed with error %s.\n", SDL_GetError());
+             return;
+         }
+@@ -2339,6 +2470,10 @@ namespace plume {
+         createInfo.imageExtent.height = height;
+         createInfo.imageArrayLayers = 1;
+         createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
++        // [IJIM offline] Headless swap chains double as readback sources.
++        if (desc.headless) {
++            createInfo.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
++        }
+         createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+         createInfo.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+         createInfo.compositeAlpha = pickedAlphaFlag;
+@@ -2843,6 +2978,16 @@ namespace plume {
+         for (uint32_t i = 0; i < bufferBarriersCount; i++) {
+             const RenderBufferBarrier &bufferBarrier = bufferBarriers[i];
+             VulkanBuffer *interfaceBuffer = static_cast<VulkanBuffer *>(bufferBarrier.buffer);
++            // [IJIM texCache] A buffer whose creation failed on a lost /
++            // OOM device has a null VkBuffer; recording a barrier on it
++            // segfaults inside the driver (dzn mov 0x68(%rdx), rdx=0).
++            // Skip with census instead of poisoning the command list.
++            if ((interfaceBuffer == nullptr) || (interfaceBuffer->vk == VK_NULL_HANDLE)) {
++                static const bool ijimTexTraceP = (std::getenv("IJIM_TEXCACHE_TRACE") != nullptr);
++                static uint64_t ijimNullBufSkips = 0;
++                if (ijimTexTraceP && ((++ijimNullBufSkips % 1024) == 1)) { fprintf(stderr, "[texcache] plume barriers SKIP null buffer barrier count=%llu\n", (unsigned long long)ijimNullBufSkips); fflush(stderr); }
++                continue;
++            }
+             VkBufferMemoryBarrier bufferMemoryBarrier = {};
+             bufferMemoryBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+             bufferMemoryBarrier.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT; // TODO
+@@ -2860,6 +3005,15 @@ namespace plume {
+         for (uint32_t i = 0; i < textureBarriersCount; i++) {
+             const RenderTextureBarrier &textureBarrier = textureBarriers[i];
+             VulkanTexture *interfaceTexture = static_cast<VulkanTexture *>(textureBarrier.texture);
++            // [IJIM texCache] Same null-handle guard as buffers above:
++            // failed image creation leaves vk == VK_NULL_HANDLE, and
++            // vkCmdPipelineBarrier on it segfaults in DZN.
++            if ((interfaceTexture == nullptr) || (interfaceTexture->vk == VK_NULL_HANDLE)) {
++                static const bool ijimTexTraceP2 = (std::getenv("IJIM_TEXCACHE_TRACE") != nullptr);
++                static uint64_t ijimNullTexSkips = 0;
++                if (ijimTexTraceP2 && ((++ijimNullTexSkips % 1024) == 1)) { fprintf(stderr, "[texcache] plume barriers SKIP null texture barrier count=%llu\n", (unsigned long long)ijimNullTexSkips); fflush(stderr); }
++                continue;
++            }
+             VkImageMemoryBarrier imageMemoryBarrier = {};
+             imageMemoryBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+             imageMemoryBarrier.image = interfaceTexture->vk;
+@@ -3208,7 +3362,42 @@ namespace plume {
+         const VulkanTexture *srcTexture = static_cast<const VulkanTexture *>(srcLocation.texture);
+         const VulkanBuffer *dstBuffer = static_cast<const VulkanBuffer *>(dstLocation.buffer);
+         const VulkanBuffer *srcBuffer = static_cast<const VulkanBuffer *>(srcLocation.buffer);
+-        if ((dstLocation.type == RenderTextureCopyType::SUBRESOURCE) && (srcLocation.type == RenderTextureCopyType::PLACED_FOOTPRINT)) {
++        if ((dstLocation.type == RenderTextureCopyType::PLACED_FOOTPRINT) && (srcLocation.type == RenderTextureCopyType::SUBRESOURCE)) {
++            // [IJIM offline] Texture -> buffer readback (vkCmdCopyImageToBuffer).
++            // PlacedFootprint describes the destination buffer layout; the
++            // source subresource extent is the footprint size (bounded by
++            // the source texture extent when srcBox is absent).
++            assert(dstBuffer != nullptr);
++            assert(srcTexture != nullptr);
++
++            const uint32_t blockWidth = RenderFormatBlockWidth(dstLocation.placedFootprint.format);
++            VkBufferImageCopy imageCopy = {};
++            imageCopy.bufferOffset = dstLocation.placedFootprint.offset;
++            imageCopy.bufferRowLength = ((dstLocation.placedFootprint.rowWidth + blockWidth - 1) / blockWidth) * blockWidth;
++            imageCopy.bufferImageHeight = ((dstLocation.placedFootprint.height + blockWidth - 1) / blockWidth) * blockWidth;
++            imageCopy.imageSubresource.aspectMask = toAspectFlags(srcTexture->desc.format, srcTexture->desc.flags);
++            imageCopy.imageSubresource.baseArrayLayer = srcLocation.subresource.arrayIndex;
++            imageCopy.imageSubresource.layerCount = 1;
++            imageCopy.imageSubresource.mipLevel = srcLocation.subresource.mipLevel;
++            if (srcBox != nullptr) {
++                imageCopy.imageOffset.x = srcBox->left;
++                imageCopy.imageOffset.y = srcBox->top;
++                imageCopy.imageOffset.z = srcBox->front;
++                imageCopy.imageExtent.width = uint32_t(srcBox->right - srcBox->left);
++                imageCopy.imageExtent.height = uint32_t(srcBox->bottom - srcBox->top);
++                imageCopy.imageExtent.depth = uint32_t(srcBox->back - srcBox->front);
++            }
++            else {
++                imageCopy.imageOffset.x = 0;
++                imageCopy.imageOffset.y = 0;
++                imageCopy.imageOffset.z = 0;
++                imageCopy.imageExtent.width = std::min(dstLocation.placedFootprint.width, srcTexture->desc.width);
++                imageCopy.imageExtent.height = std::min(dstLocation.placedFootprint.height, srcTexture->desc.height);
++                imageCopy.imageExtent.depth = std::min(dstLocation.placedFootprint.depth, srcTexture->desc.depth);
++            }
++            vkCmdCopyImageToBuffer(vk, srcTexture->vk, toImageLayout(srcTexture->textureLayout), dstBuffer->vk, 1, &imageCopy);
++        }
++        else if ((dstLocation.type == RenderTextureCopyType::SUBRESOURCE) && (srcLocation.type == RenderTextureCopyType::PLACED_FOOTPRINT)) {
+             assert(dstTexture != nullptr);
+             assert(srcBuffer != nullptr);
+ 
+@@ -4502,17 +4691,13 @@ namespace plume {
+ 
+ #   if PLUME_SDL_VULKAN_ENABLED
+         // Push the extensions specified by SDL as required.
+-        // SDL2 has this awkward requirement for the window to pull the extensions from. 
+-        // This can be removed when upgrading to SDL3.
++        // [IJIM SDL3 port] SDL3 returns the extension array directly.
+         if (sdlWindow != nullptr) {
+             uint32_t sdlVulkanExtensionCount = 0;
+-            if (SDL_Vulkan_GetInstanceExtensions(sdlWindow, &sdlVulkanExtensionCount, nullptr)) {
+-                std::vector<char *> sdlVulkanExtensions;
+-                sdlVulkanExtensions.resize(sdlVulkanExtensionCount);
+-                if (SDL_Vulkan_GetInstanceExtensions(sdlWindow, &sdlVulkanExtensionCount, (const char **)(sdlVulkanExtensions.data()))) {
+-                    for (char *sdlVulkanExtension : sdlVulkanExtensions) {
+-                        requiredExtensions.insert(sdlVulkanExtension);
+-                    }
++            const char *const *sdlVulkanExtensions = SDL_Vulkan_GetInstanceExtensions(&sdlVulkanExtensionCount);
++            if (sdlVulkanExtensions != nullptr) {
++                for (uint32_t i = 0; i < sdlVulkanExtensionCount; i++) {
++                    requiredExtensions.insert(sdlVulkanExtensions[i]);
+                 }
+             }
+         }
+diff --git a/plume_vulkan.h b/plume_vulkan.h
+index 0a1edbe..c5dac52 100644
+--- a/plume_vulkan.h
++++ b/plume_vulkan.h
+@@ -209,6 +209,7 @@ namespace plume {
+         VkDescriptorSet vk = VK_NULL_HANDLE;
+         VulkanDescriptorSetLayout *setLayout = nullptr;
+         VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
++        bool sharedPool = false; // IJIM descPool lane: set allocated from a shared multi-set pool
+         VulkanDevice *device = nullptr;
+ 
+         VulkanDescriptorSet(VulkanDevice *device, const RenderDescriptorSetDesc &desc);

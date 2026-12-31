@@ -1,0 +1,7 @@
+/build
+.externalNativeBuild
+src/main/libs
+src/main/obj
+/.cxx
+upstream/src/contrib/dxc/bin/
+upstream/src/contrib/dxc/lib/

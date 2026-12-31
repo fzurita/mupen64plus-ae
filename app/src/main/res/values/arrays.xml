@@ -1209,6 +1209,117 @@
     </string-array>
     <string name="parallel_downscale_default" translatable="false">0</string>
 
+    <!-- RT64 Resolution Mode -->
+    <string-array name="rt64_resolution_mode_entries">
+        <item>@string/rt64_resolution_mode_original</item>
+        <item>@string/rt64_resolution_mode_window_scale</item>
+        <item>@string/rt64_resolution_mode_manual</item>
+    </string-array>
+    <string-array name="rt64_resolution_mode_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
+    <string name="rt64_resolution_mode_default" translatable="false">1</string>
+
+    <!-- RT64 Aspect Ratio -->
+    <string-array name="rt64_aspect_ratio_entries">
+        <item>@string/rt64_aspect_ratio_original</item>
+        <item>@string/rt64_aspect_ratio_expand</item>
+    </string-array>
+    <string-array name="rt64_aspect_ratio_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+    </string-array>
+    <string name="rt64_aspect_ratio_default" translatable="false">0</string>
+
+    <!-- RT64 Antialiasing -->
+    <string-array name="rt64_antialiasing_entries">
+        <item>@string/rt64_antialiasing_none</item>
+        <item>@string/rt64_antialiasing_2x</item>
+        <item>@string/rt64_antialiasing_4x</item>
+    </string-array>
+    <string-array name="rt64_antialiasing_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
+    <string name="rt64_antialiasing_default" translatable="false">0</string>
+
+    <!-- RT64 Filtering -->
+    <string-array name="rt64_filtering_entries">
+        <item>@string/rt64_filtering_nearest</item>
+        <item>@string/rt64_filtering_linear</item>
+        <item>@string/rt64_filtering_aa_pixel</item>
+    </string-array>
+    <string-array name="rt64_filtering_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
+    <string name="rt64_filtering_default" translatable="false">1</string>
+
+    <!-- RT64 Display Buffering -->
+    <string-array name="rt64_display_buffering_entries">
+        <item>@string/rt64_display_buffering_double</item>
+        <item>@string/rt64_display_buffering_triple</item>
+    </string-array>
+    <string-array name="rt64_display_buffering_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+    </string-array>
+    <string name="rt64_display_buffering_default" translatable="false">1</string>
+
+    <!-- RT64 Internal Color Format -->
+    <string-array name="rt64_color_format_entries">
+        <item>@string/rt64_color_format_standard</item>
+        <item>@string/rt64_color_format_high</item>
+    </string-array>
+    <string-array name="rt64_color_format_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+    </string-array>
+    <string name="rt64_color_format_default" translatable="false">0</string>
+
+    <!-- RT64 2D Upscaling -->
+    <string-array name="rt64_upscale_2d_entries">
+        <item>@string/rt64_upscale_2d_original</item>
+        <item>@string/rt64_upscale_2d_scaled_only</item>
+        <item>@string/rt64_upscale_2d_all</item>
+    </string-array>
+    <string-array name="rt64_upscale_2d_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
+    <string name="rt64_upscale_2d_default" translatable="false">1</string>
+
+    <!-- RT64 Refresh Rate -->
+    <string-array name="rt64_refresh_rate_entries">
+        <item>@string/rt64_refresh_rate_original</item>
+        <item>@string/rt64_refresh_rate_display</item>
+        <item>@string/rt64_refresh_rate_manual</item>
+    </string-array>
+    <string-array name="rt64_refresh_rate_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
+    <string name="rt64_refresh_rate_default" translatable="false">1</string>
+
+    <!-- RT64 Present Fit -->
+    <string-array name="rt64_present_fit_entries">
+        <item>@string/rt64_present_fit_fit</item>
+        <item>@string/rt64_present_fit_zoom_crop</item>
+        <item>@string/rt64_present_fit_stretch</item>
+    </string-array>
+    <string-array name="rt64_present_fit_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
+    <string name="rt64_present_fit_default" translatable="false">0</string>
+
     <!-- Video Plugins -->
     <string-array name="videoPlugin_entries" translatable="false">
         <item>@string/videoPlugin_entryNone</item>
@@ -1218,6 +1329,7 @@
         <item>@string/videoPlugin_entryRice</item>
         <item>@string/videoPlugin_entryAngrylion</item>
         <item>@string/videoPlugin_entryParallel</item>
+        <item>@string/videoPlugin_entryRt64</item>
     </string-array>
     <string-array name="videoPlugin_values" translatable="false">
         <item>dummy</item>
@@ -1227,6 +1339,7 @@
         <item>rice</item>
         <item>angrylion-plus</item>
         <item>parallel</item>
+        <item>rt64</item>
     </string-array>
 
     <string name="videoPlugin_default" translatable="false">glide64mk2</string>
