@@ -6,6 +6,7 @@
 
 #include <sstream>
 #include <filesystem>
+#include <unordered_set>
 
 #include "common/rt64_common.h"
 #include "common/rt64_emulator_configuration.h"
@@ -145,6 +146,7 @@ namespace RT64 {
         uint32_t threadsAvailable;
         ProfilingTimer dlApiProfiler = ProfilingTimer(120);
         ProfilingTimer screenApiProfiler = ProfilingTimer(120);
+        std::unordered_set<uint32_t> fbInfoReadAddrs;
 
 #   if RT_ENABLED
         RaytracingConfiguration rtConfig;
@@ -173,6 +175,19 @@ namespace RT64 {
         // completes (bounded by timeoutMs), then copy its pixels out.
         // Returns false on timeout / when offline mode is disabled.
         bool waitOfflineCapture(uint64_t afterSeq, std::vector<uint8_t> &bgra, uint32_t &width, uint32_t &height, int timeoutMs);
+        struct FBInfoEntry {
+            uint32_t addr;
+            uint32_t size;
+            uint32_t width;
+            uint32_t height;
+        };
+
+        // Mupen64Plus FBInfo API hooks for lazy on-demand GPU->RDRAM readbacks
+        // and CPU framebuffer write notifications (works with new_dynarec).
+        uint32_t getFrameBufferInfo(FBInfoEntry *entries, uint32_t maxEntries);
+        void onFBRead(uint32_t addr);
+        void onFBWrite(uint32_t addr, uint32_t size);
+
         // [IJIM fbReadback] On-demand GPU->RDRAM RGB5551 readback of a rendered
         // color RenderTarget (used when CPU reads the front framebuffer, e.g.
         // vi_frame_grayscale_dither_pack on pause/inventory menu open). Zero

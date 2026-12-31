@@ -1238,7 +1238,7 @@ namespace RT64 {
                 }
             }
         }
-        const bool runSyncRtr = renderToRDRAM && (anyPairWritebackAllowed || ijimAlwaysSyncRtr);
+        const bool runSyncRtr = renderToRDRAM && (!fbInfoActive || ijimAlwaysSyncRtr) && (anyPairWritebackAllowed || ijimAlwaysSyncRtr);
 
         if (runSyncRtr) {
             // Run RSP processor.

@@ -138,6 +138,7 @@ namespace RT64 {
         uint64_t presentId = 0;
         uint32_t ditherRandomSeed = 0;
         uint32_t renderFlagSampleCount = 0;
+        bool fbInfoActive = false;
         External ext;
 
         struct Extended {

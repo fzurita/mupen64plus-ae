@@ -627,16 +627,29 @@ EXPORT void CALL ReadScreen2(void *dest, int *width, int *height, int front) {
 }
 
 EXPORT void CALL FBWrite(unsigned int addr, unsigned int size) {
-    (void)addr;
-    (void)size;
+    if (g_romOpen && g_app != nullptr) {
+        g_app->onFBWrite(static_cast<uint32_t>(addr), static_cast<uint32_t>(size));
+    }
 }
 
 EXPORT void CALL FBRead(unsigned int addr) {
-    (void)addr;
+    if (g_romOpen && g_app != nullptr) {
+        g_app->onFBRead(static_cast<uint32_t>(addr));
+    }
 }
 
 EXPORT void CALL FBGetFrameBufferInfo(void *pinfo) {
-    (void)pinfo;
+    static_assert(sizeof(RT64::Application::FBInfoEntry) == sizeof(FrameBufferInfo),
+        "FBInfoEntry must match Mupen64Plus FrameBufferInfo layout");
+    if (pinfo == nullptr) {
+        return;
+    }
+    if (g_romOpen && g_app != nullptr) {
+        g_app->getFrameBufferInfo(static_cast<RT64::Application::FBInfoEntry *>(pinfo), 6u);
+    }
+    else {
+        memset(pinfo, 0, sizeof(FrameBufferInfo) * 6u);
+    }
 }
 
 } // extern "C"
