@@ -3216,7 +3216,15 @@ namespace plume {
             imageMemoryBarrier.subresourceRange.layerCount = interfaceTexture->desc.arraySize;
             imageMemoryBarrier.subresourceRange.aspectMask = toAspectFlags(interfaceTexture->desc.format, interfaceTexture->desc.flags);
             imageMemoryBarriers.emplace_back(imageMemoryBarrier);
-            srcStageMask |= texSrcStages;
+            if ((texSrcStages == 0) && ((imageMemoryBarrier.oldLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) || !interfaceTexture->ownership)) {
+                // Swapchain image acquired via semaphore waiting at ALL_COMMANDS_BIT;
+                // use COLOR_ATTACHMENT_OUTPUT_BIT instead of TOP_OF_PIPE_BIT so the
+                // layout transition is strictly ordered after the acquire semaphore wait.
+                srcStageMask |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            }
+            else {
+                srcStageMask |= texSrcStages;
+            }
             interfaceTexture->textureLayout = textureBarrier.layout;
             interfaceTexture->barrierStages = stages;
         }
