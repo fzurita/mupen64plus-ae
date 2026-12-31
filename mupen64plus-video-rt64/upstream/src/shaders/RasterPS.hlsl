@@ -215,7 +215,8 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     // Compute coverage estimation.
     const bool usesHDR = renderFlagUsesHDR(rp.flags);
     const float cvgRange = usesHDR ? 65535.0f : 255.0f;
-    float resultCvg = (8.0f / cvgRange) * (otherMode.cvgXAlpha() ? combinerColor.a : 1.0f);
+    const bool copyMode = (otherMode.cycleType() == G_CYC_COPY);
+    float resultCvg = (8.0f / cvgRange) * ((!copyMode && otherMode.cvgXAlpha()) ? combinerColor.a : 1.0f);
     
     // Discard all pixels without coverage.
     const float CoverageThreshold = 1.0f / cvgRange;
@@ -232,7 +233,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     resultAlpha = 1.0f;
     
     // When using alpha blending, we store the blending factor into the dedicated output so the main one can be used for coverage.
-    const bool alphaBlend = (otherMode.cycleType() != G_CYC_COPY) && Blender::usesAlphaBlend(otherMode);
+    const bool alphaBlend = !copyMode && Blender::usesAlphaBlend(otherMode);
     if (alphaBlend) {
         resultAlpha.a = resultColor.a;
     }
@@ -245,7 +246,12 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
 #   ifdef DYNAMIC_RENDER_PARAMS
         resultColor.a = 1.0f;
 #   else
-        if (otherMode.cvgDst() == CVG_DST_SAVE) {
+        if (copyMode) {
+            // G_CYC_COPY writes raw texel bits verbatim (including bit 0 = alpha),
+            // bypassing coverage calculation so 16-bit copies (e.g. Z-buffers) roundtrip bit-exactly.
+            resultColor.a = (resultColor.a >= 0.5f) ? (7.0f / cvgRange) : 0.0f;
+        }
+        else if (otherMode.cvgDst() == CVG_DST_SAVE) {
             resultColor.a = 0.0f;
         }
         else if (otherMode.cvgDst() == CVG_DST_FULL) {
@@ -260,8 +266,13 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
 #   endif
     }
 #else
+    if (copyMode) {
+        // G_CYC_COPY writes raw texel bits verbatim (including bit 0 = alpha),
+        // bypassing coverage calculation so 16-bit copies (e.g. Z-buffers) roundtrip bit-exactly.
+        resultColor.a = (resultColor.a >= 0.5f) ? (7.0f / cvgRange) : 0.0f;
+    }
     // Preserve the value in the destination.
-    if (otherMode.cvgDst() == CVG_DST_SAVE) {
+    else if (otherMode.cvgDst() == CVG_DST_SAVE) {
         resultColor.a = 0.0f;
     }
     // Write a full coverage value regardless of the computed coverage.

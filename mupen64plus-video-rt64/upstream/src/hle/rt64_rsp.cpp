@@ -1023,6 +1023,14 @@ namespace RT64 {
         state->rdp->setOtherMode(otherMode.H, otherMode.L);
     }
 
+    void RSP::resetOtherMode() {
+        // Match real N64 RSP DMEM ucode_data initialization on task start / ucode load
+        // without emitting G_RDPSETOTHERMODE to the RDP until the task updates otherMode.
+        otherModeStackSize = 1;
+        otherModeStack[0].L = 0x0;
+        otherModeStack[0].H = 0x080CFF;
+    }
+
     void RSP::pushOtherMode() {
         if (otherModeStackSize < RSP_EXTENDED_STACK_SIZE) {
             otherModeStack[otherModeStackSize] = otherModeStack[otherModeStackSize - 1];

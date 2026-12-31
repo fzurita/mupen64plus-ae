@@ -253,7 +253,7 @@ namespace RT64 {
         creation.culling = !copyMode && desc.flags.culling;
         creation.zCmp = !copyMode && desc.otherMode.zCmp() && (desc.otherMode.zMode() != ZMODE_DEC);
         creation.zUpd = !copyMode && desc.otherMode.zUpd();
-        creation.cvgAdd = (desc.otherMode.cvgDst() == CVG_DST_WRAP) || (desc.otherMode.cvgDst() == CVG_DST_SAVE);
+        creation.cvgAdd = !copyMode && ((desc.otherMode.cvgDst() == CVG_DST_WRAP) || (desc.otherMode.cvgDst() == CVG_DST_SAVE));
         creation.NoN = desc.flags.NoN;
         creation.usesHDR = desc.flags.usesHDR;
 #ifdef __APPLE__

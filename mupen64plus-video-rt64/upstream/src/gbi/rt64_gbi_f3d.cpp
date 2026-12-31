@@ -197,6 +197,7 @@ namespace RT64 {
         void reset(State *state) {
             state->rsp->setLookAtVectors(hlslpp::float3(0.0f, 1.0f, 0.0f), hlslpp::float3(1.0f, 0.0f, 0.0f));
             state->rsp->setFog(0x0100, 0x0000);
+            state->rsp->resetOtherMode();
         }
 
         void setup(GBI *gbi) {

@@ -620,6 +620,7 @@ namespace RT64 {
 
         void reset(State *state) {
             state->rsp->objRenderMode = 0x0;
+            state->rsp->resetOtherMode();
         }
 
         void setup(GBI *gbi) {

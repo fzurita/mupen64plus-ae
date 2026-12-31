@@ -347,6 +347,7 @@ namespace RT64 {
         void branchW(uint32_t branchDl, uint16_t vtxIndex, uint32_t wValue, DisplayList **dl);
         void setTexture(uint8_t tile, uint8_t level, uint8_t on, uint16_t sc, uint16_t tc);
         void setOtherMode(uint32_t high, uint32_t low);
+        void resetOtherMode();
         void pushOtherMode();
         void popOtherMode();
         void setOtherModeL(uint32_t size, uint32_t off, uint32_t data);

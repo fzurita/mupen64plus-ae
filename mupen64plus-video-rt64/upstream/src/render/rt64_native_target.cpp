@@ -171,6 +171,10 @@ namespace RT64 {
         nativeCB.ditherPattern = 0;
         nativeCB.ditherRandomSeed = 0;
         nativeCB.usesHDR = shaderLibrary->usesHDR;
+        nativeCB.pad0 = 0;
+        nativeCB.srcScale = { 1.0f, 1.0f };
+        nativeCB.srcOffset = { 0.0f, 0.0f };
+        nativeCB.srcResolution = { width, height };
 
         // Assert for formats that have not been implemented yet because hardware verification is pending.
         assert((nativeCB.siz != G_IM_SIZ_4b) && "Unimplemented 4 bits Readback mode.");
@@ -276,6 +280,18 @@ namespace RT64 {
         nativeCB.ditherPattern = ditherPattern;
         nativeCB.ditherRandomSeed = ditherRandomSeed;
         nativeCB.usesHDR = shaderLibrary->usesHDR;
+        nativeCB.pad0 = 0;
+        const float scaleX = (srcTarget->resolutionScale.x > 0.0f) ? srcTarget->resolutionScale.x : 1.0f;
+        const float scaleY = (srcTarget->resolutionScale.y > 0.0f) ? srcTarget->resolutionScale.y : 1.0f;
+        if (scaleX > scaleY) {
+            nativeCB.srcScale = { scaleY, scaleY };
+            nativeCB.srcOffset = { ((float(rowWidth) * scaleX) - (float(rowWidth) * scaleY)) * 0.5f, 0.0f };
+        }
+        else {
+            nativeCB.srcScale = { scaleX, scaleY };
+            nativeCB.srcOffset = { 0.0f, 0.0f };
+        }
+        nativeCB.srcResolution = { srcTarget->width, srcTarget->height };
 
         // Assert for formats that have not been implemented yet because hardware verification is pending.
         assert((nativeCB.siz != G_IM_SIZ_4b) && "Unimplemented 4 bits Writeback mode.");

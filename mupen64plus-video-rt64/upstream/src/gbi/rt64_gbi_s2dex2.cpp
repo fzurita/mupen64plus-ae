@@ -39,6 +39,7 @@ namespace RT64 {
             state->rsp->S2D.struct_buffer.fill(0);
             state->rsp->S2D.statuses.fill(0);
             state->rsp->S2D.data_02AE = -128;
+            state->rsp->resetOtherMode();
         }
 
         void resetFromLoad(State* state) {
@@ -46,6 +47,7 @@ namespace RT64 {
             state->rsp->S2D.struct_buffer.fill(0);
             state->rsp->S2D.statuses.fill(0);
             state->rsp->S2D.data_02AE = -128;
+            state->rsp->resetOtherMode();
         }
 
         void setup(GBI *gbi) {

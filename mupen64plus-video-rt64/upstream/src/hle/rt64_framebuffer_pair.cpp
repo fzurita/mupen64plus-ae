@@ -39,8 +39,13 @@ namespace RT64 {
         fillRectOnly = fillRectOnly && (proj.type == Projection::Type::Rectangle) && (gameCall.callDesc.otherMode.cycleType() == G_CYC_FILL);
         gameCallCount++;
 
-        // Track what type of color dither this call used.
-        uint32_t ditherIndex = (gameCall.callDesc.otherMode.rgbDither() >> G_MDSFT_RGBDITHER) & 0x3;
+        // Track what type of color dither this call used. N64 RDP hardware
+        // bypasses the dither unit in Copy and Fill modes, so preserve exact
+        // bit-for-bit values (e.g. G_CYC_COPY depth-buffer snapshots in Pokemon Snap).
+        const uint32_t cycleType = gameCall.callDesc.otherMode.cycleType();
+        uint32_t ditherIndex = ((cycleType == G_CYC_COPY) || (cycleType == G_CYC_FILL))
+            ? ((G_CD_DISABLE >> G_MDSFT_RGBDITHER) & 0x3)
+            : ((gameCall.callDesc.otherMode.rgbDither() >> G_MDSFT_RGBDITHER) & 0x3);
         ditherPatterns[ditherIndex]++;
     }
 

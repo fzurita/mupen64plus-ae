@@ -159,6 +159,7 @@ namespace RT64 {
 
         void reset(State *state) {
             state->rsp->setClipRatioAll(2U);
+            state->rsp->resetOtherMode();
         }
 
         void setup(GBI *gbi) {

@@ -19,6 +19,10 @@ namespace interop {
         uint ditherPattern;
         uint ditherRandomSeed;
         uint usesHDR;
+        uint pad0;
+        float2 srcScale;
+        float2 srcOffset;
+        uint2 srcResolution;
     };
 #ifdef HLSL_CPU
 };
