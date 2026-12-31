@@ -4426,8 +4426,17 @@ namespace plume {
 
         // Pick the family queues for each type of command list.
         pickFamilyQueue(RenderCommandListType::DIRECT, VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT);
+#   if defined(__ANDROID__)
+        // All buffers and images are created with VK_SHARING_MODE_EXCLUSIVE and barriers always use
+        // VK_QUEUE_FAMILY_IGNORED (no queue family ownership transfers). Routing COMPUTE and COPY
+        // to the DIRECT family prevents cross-family ownership UB and invalid stage masks on
+        // multi-family mobile GPUs (e.g. Samsung Xclipse, MediaTek, Mesa Turnip).
+        queueFamilyIndices[toFamilyIndex(RenderCommandListType::COMPUTE)] = queueFamilyIndices[toFamilyIndex(RenderCommandListType::DIRECT)];
+        queueFamilyIndices[toFamilyIndex(RenderCommandListType::COPY)] = queueFamilyIndices[toFamilyIndex(RenderCommandListType::DIRECT)];
+#   else
         pickFamilyQueue(RenderCommandListType::COMPUTE, VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT);
         pickFamilyQueue(RenderCommandListType::COPY, VK_QUEUE_TRANSFER_BIT);
+#   endif
 
         // Create the struct to store the virtual queues.
         queueFamilies.resize(queueFamilyCount);
