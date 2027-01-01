@@ -53,6 +53,17 @@ jobs:
         sudo apt-get -qq update
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends file gawk
 
+    - name: Install DXC shader compiler (for RT64)
+      run: |
+        DXC_DIR="mupen64plus-video-rt64/.dxc/v1.7.2308"
+        mkdir -p "$DXC_DIR"
+        curl -fsSL -o /tmp/dxc.tar.gz \
+          "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.7.2308/linux_dxc_2023_08_14.x86_64.tar.gz"
+        echo "4fad86d15a5a68c9063a272af069dc40b7a24c325f665f474ed2dbd8623f7448  /tmp/dxc.tar.gz" | sha256sum -c -
+        tar -xzf /tmp/dxc.tar.gz -C "$DXC_DIR"
+        chmod +x "$DXC_DIR/bin/dxc"
+        rm -f /tmp/dxc.tar.gz
+
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v6
 

@@ -3,5 +3,6 @@
 src/main/libs
 src/main/obj
 /.cxx
+/.dxc
 upstream/src/contrib/dxc/bin/
 upstream/src/contrib/dxc/lib/

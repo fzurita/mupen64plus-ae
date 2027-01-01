@@ -16,26 +16,114 @@ find_package(Python3 COMPONENTS Interpreter REQUIRED)
 find_package(ndk-libs REQUIRED CONFIG)
 
 # Select host DXC binary based on host OS/architecture (not target Android ABI).
+# Resolution order:
+#   1. Vendored binary in upstream/src/contrib/dxc/bin/ (if present locally)
+#   2. Cached/auto-downloaded official DirectXShaderCompiler v1.7.2308 in .dxc/
+#   3. System `dxc` on PATH (e.g. Vulkan SDK / Homebrew)
+set(DXC_VERSION "v1.7.2308")
+set(DXC_CACHE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.dxc/${DXC_VERSION}")
+
+function(ensure_cached_dxc URL EXPECTED_SHA256 ARCHIVE_NAME OUT_BIN OUT_LIB_DIR)
+    if (EXISTS "${OUT_BIN}")
+        return()
+    endif()
+    file(MAKE_DIRECTORY "${DXC_CACHE_ROOT}")
+    file(LOCK "${DXC_CACHE_ROOT}/download.lock" GUARD FUNCTION)
+    if (EXISTS "${OUT_BIN}")
+        return()
+    endif()
+    set(ARCHIVE_PATH "${DXC_CACHE_ROOT}/${ARCHIVE_NAME}")
+    message(STATUS "Downloading DXC ${DXC_VERSION} from ${URL}...")
+    file(DOWNLOAD "${URL}" "${ARCHIVE_PATH}"
+        EXPECTED_HASH "SHA256=${EXPECTED_SHA256}"
+        SHOW_PROGRESS
+        STATUS DOWNLOAD_STATUS)
+    list(GET DOWNLOAD_STATUS 0 DOWNLOAD_CODE)
+    if (NOT DOWNLOAD_CODE EQUAL 0)
+        file(REMOVE "${ARCHIVE_PATH}")
+        message(FATAL_ERROR "Failed to download DXC ${DXC_VERSION}: ${DOWNLOAD_STATUS}")
+    endif()
+    file(ARCHIVE_EXTRACT INPUT "${ARCHIVE_PATH}" DESTINATION "${DXC_CACHE_ROOT}")
+    file(REMOVE "${ARCHIVE_PATH}")
+    if (NOT CMAKE_HOST_WIN32 AND EXISTS "${OUT_BIN}")
+        file(CHMOD "${OUT_BIN}" PERMISSIONS
+            OWNER_READ OWNER_WRITE OWNER_EXECUTE
+            GROUP_READ GROUP_EXECUTE
+            WORLD_READ WORLD_EXECUTE)
+    endif()
+endfunction()
+
 if (CMAKE_HOST_WIN32)
-    set(DXC "${RT64_ROOT}/src/contrib/dxc/bin/x64/dxc.exe")
+    if (CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "ARM64|arm64|aarch64")
+        set(DXC_WIN_ARCH "arm64")
+    else()
+        set(DXC_WIN_ARCH "x64")
+    endif()
+    set(DXC_VENDORED "${RT64_ROOT}/src/contrib/dxc/bin/x64/dxc.exe")
+    if (EXISTS "${DXC_VENDORED}")
+        set(DXC "${DXC_VENDORED}")
+    else()
+        set(DXC_CACHED_BIN "${DXC_CACHE_ROOT}/bin/${DXC_WIN_ARCH}/dxc.exe")
+        ensure_cached_dxc(
+            "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.7.2308/dxc_2023_08_14.zip"
+            "01d4c4dfa37dee21afe70cac510d63001b6b611a128e3760f168765eead1e625"
+            "dxc_2023_08_14.zip"
+            "${DXC_CACHED_BIN}"
+            ""
+        )
+        set(DXC "${DXC_CACHED_BIN}")
+    endif()
 elseif (CMAKE_HOST_APPLE)
     if (CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
         set(DXC_ARCH "arm64")
     else()
         set(DXC_ARCH "x64")
     endif()
-    set(DXC ${CMAKE_COMMAND} -E env
-        "DYLD_LIBRARY_PATH=${RT64_ROOT}/src/contrib/dxc/lib/${DXC_ARCH}"
-        "${RT64_ROOT}/src/contrib/dxc/bin/${DXC_ARCH}/dxc-macos")
+    set(DXC_VENDORED "${RT64_ROOT}/src/contrib/dxc/bin/${DXC_ARCH}/dxc-macos")
+    if (EXISTS "${DXC_VENDORED}")
+        set(DXC ${CMAKE_COMMAND} -E env
+            "DYLD_LIBRARY_PATH=${RT64_ROOT}/src/contrib/dxc/lib/${DXC_ARCH}"
+            "${DXC_VENDORED}")
+    else()
+        find_program(SYSTEM_DXC NAMES dxc)
+        if (SYSTEM_DXC)
+            set(DXC "${SYSTEM_DXC}")
+        else()
+            message(FATAL_ERROR "DXC not found. Install directx-shader-compiler (e.g. via Vulkan SDK or Homebrew) or place dxc-macos in ${RT64_ROOT}/src/contrib/dxc/bin/${DXC_ARCH}/.")
+        endif()
+    endif()
 else()
     if (CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
         set(DXC_ARCH "arm64")
     else()
         set(DXC_ARCH "x64")
     endif()
-    set(DXC ${CMAKE_COMMAND} -E env
-        "LD_LIBRARY_PATH=${RT64_ROOT}/src/contrib/dxc/lib/${DXC_ARCH}"
-        "${RT64_ROOT}/src/contrib/dxc/bin/${DXC_ARCH}/dxc-linux")
+    set(DXC_VENDORED "${RT64_ROOT}/src/contrib/dxc/bin/${DXC_ARCH}/dxc-linux")
+    if (EXISTS "${DXC_VENDORED}")
+        set(DXC ${CMAKE_COMMAND} -E env
+            "LD_LIBRARY_PATH=${RT64_ROOT}/src/contrib/dxc/lib/${DXC_ARCH}"
+            "${DXC_VENDORED}")
+    elseif (DXC_ARCH STREQUAL "x64")
+        set(DXC_CACHED_BIN "${DXC_CACHE_ROOT}/bin/dxc")
+        set(DXC_CACHED_LIB "${DXC_CACHE_ROOT}/lib")
+        ensure_cached_dxc(
+            "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.7.2308/linux_dxc_2023_08_14.x86_64.tar.gz"
+            "4fad86d15a5a68c9063a272af069dc40b7a24c325f665f474ed2dbd8623f7448"
+            "linux_dxc_2023_08_14.x86_64.tar.gz"
+            "${DXC_CACHED_BIN}"
+            "${DXC_CACHED_LIB}"
+        )
+        set(DXC ${CMAKE_COMMAND} -E env
+            "LD_LIBRARY_PATH=${DXC_CACHED_LIB}"
+            "${DXC_CACHED_BIN}")
+    else()
+        find_program(SYSTEM_DXC NAMES dxc)
+        if (SYSTEM_DXC)
+            set(DXC "${SYSTEM_DXC}")
+        else()
+            message(FATAL_ERROR "DXC not found for Linux ${DXC_ARCH}. Install dxc on PATH or place dxc-linux in ${RT64_ROOT}/src/contrib/dxc/bin/${DXC_ARCH}/.")
+        endif()
+    endif()
 endif()
 
 # re-spirv (static library only, skip CLI tool)
