@@ -130,6 +130,14 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     
     computeLOD(otherMode, instanceRenderIndices[gConstants.renderIndex].rdpTileCount, instanceRDPParams[instanceIndex].primLOD, lodScale, ddxVertexUV, ddyVertexUV, tileIndex0, tileIndex1, lodFraction);
 
+    // Opaque alpha-cutout draws (e.g. G_RM_AA_ZB_TEX_EDGE or G_AC_THRESHOLD/G_AC_DITHER without
+    // hardware alpha blending) stamp filtered edge pixels at full opacity. Premultiplying RGB by
+    // alpha during 3-point/bilinear filtering prevents transparent A=0 texels (e.g. white or black
+    // padding) from bleeding halos onto opaque cutout silhouettes.
+    const bool copyMode = (otherMode.cycleType() == G_CYC_COPY);
+    const bool opaqueAlphaCutout = !copyMode && !Blender::usesAlphaBlend(otherMode) &&
+        (otherMode.cvgXAlpha() || (otherMode.alphaCompare() != G_AC_NONE));
+
     float4 texVal0 = float4(0.0f, 0.0f, 0.0f, 1.0f);
     float4 texVal1 = float4(0.0f, 0.0f, 0.0f, 1.0f);
     if (renderFlagUsesTexture0(rp.flags)) {
@@ -143,7 +151,8 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         
         const GPUTile gpuTile = GPUTiles[globalTileIndex];
         const float2 textureUV = gpuTileFlagHighRes(gpuTile.flags) ? vertexUV : lowResUV;
-        texVal0 = sampleTexture(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, false);
+        const bool premultiplyAlpha0 = opaqueAlphaCutout && colorCombiner.usesTextureAlpha(otherMode, 0);
+        texVal0 = sampleTexture(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, false, premultiplyAlpha0);
     }
     
     if (renderFlagUsesTexture1(rp.flags)) {
@@ -159,7 +168,8 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         const GPUTile gpuTile = GPUTiles[globalTileIndex];
         const float2 textureUV = gpuTileFlagHighRes(gpuTile.flags) ? vertexUV : lowResUV;
         const uint nativeSampler = renderFlagNativeSampler1(rp.flags);
-        texVal1 = sampleTexture(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, oneCycleHardwareBug);
+        const bool premultiplyAlpha1 = opaqueAlphaCutout && colorCombiner.usesTextureAlpha(otherMode, 1);
+        texVal1 = sampleTexture(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, oneCycleHardwareBug, premultiplyAlpha1);
     }
     
     // Color combiner.
@@ -215,7 +225,6 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     // Compute coverage estimation.
     const bool usesHDR = renderFlagUsesHDR(rp.flags);
     const float cvgRange = usesHDR ? 65535.0f : 255.0f;
-    const bool copyMode = (otherMode.cycleType() == G_CYC_COPY);
     float resultCvg = (8.0f / cvgRange) * ((!copyMode && otherMode.cvgXAlpha()) ? combinerColor.a : 1.0f);
     
     // Discard all pixels without coverage.

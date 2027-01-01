@@ -156,7 +156,7 @@ float4 sampleTextureNative(Texture2D texture, uint nativeSampler, int2 texelBase
     return texture.SampleLevel(gNearestClampClampSampler, nativeUVCoord, 0.0f);
 }
 
-float4 sampleTextureLevel(const RDPTile rdpTile, const GPUTile gpuTile, bool filterBilerp, bool filterAverage, bool linearFiltering, float2 uvCoord, uint tlut, bool canDecodeTMEM, uint mipLevel, bool usesHDR) {
+float4 sampleTextureLevel(const RDPTile rdpTile, const GPUTile gpuTile, bool filterBilerp, bool filterAverage, bool linearFiltering, float2 uvCoord, uint tlut, bool canDecodeTMEM, uint mipLevel, bool usesHDR, bool premultiplyAlpha) {
     float2 tcScale = gpuTile.tcScale;
     float mipScale = float(1U << mipLevel);
     uvCoord /= mipScale;
@@ -209,29 +209,43 @@ float4 sampleTextureLevel(const RDPTile rdpTile, const GPUTile gpuTile, bool fil
         float4 sample01 = samples[1];
         float4 sample10 = samples[2];
         float4 sample11 = samples[3];
+        if (premultiplyAlpha) {
+            sample00.rgb *= sample00.a;
+            sample01.rgb *= sample01.a;
+            sample10.rgb *= sample10.a;
+            sample11.rgb *= sample11.a;
+        }
+
+        float4 filteredSample;
         if (linearFiltering) {
-            return lerp(lerp(sample00, sample10, fracPart.x), lerp(sample01, sample11, fracPart.x), fracPart.y);
+            filteredSample = lerp(lerp(sample00, sample10, fracPart.x), lerp(sample01, sample11, fracPart.x), fracPart.y);
         }
         else {
             const bool useAverage = filterAverage && all(abs(fracPart - 0.5f) <= (1.0f / LowPrecision));
             if (filterAverage && useAverage) {
-                return (sample00 + sample01 + sample10 + sample11) / 4.0f;
+                filteredSample = (sample00 + sample01 + sample10 + sample11) / 4.0f;
             }
             else {
             // Originally written by ArthurCarvalho
             // Sourced from https://www.emutalk.net/threads/emulating-nintendo-64-3-sample-bilinear-filtering-using-shaders.54215/
                 float4 tri0 = lerp(sample00, sample10, fracPart.x) + (sample01 - sample00) * fracPart.y;
                 float4 tri1 = lerp(sample11, sample01, 1.0f - fracPart.x) + (sample10 - sample11) * (1.0f - fracPart.y);
-                return lerp(tri0, tri1, step(1.0f, fracPart.x + fracPart.y));
+                filteredSample = lerp(tri0, tri1, step(1.0f, fracPart.x + fracPart.y));
             }
         }
+
+        if (premultiplyAlpha && (filteredSample.a > 1e-5f)) {
+            filteredSample.rgb /= filteredSample.a;
+        }
+
+        return filteredSample;
     }
     else {
         return sample00;
     }
 }
 
-float4 sampleTexture(OtherMode otherMode, RenderFlags renderFlags, float2 inputUV, float2 ddxUV, float2 ddyUV, const RDPTile rdpTile, const GPUTile gpuTile, bool nextPixelBug) {
+float4 sampleTexture(OtherMode otherMode, RenderFlags renderFlags, float2 inputUV, float2 ddxUV, float2 ddyUV, const RDPTile rdpTile, const GPUTile gpuTile, bool nextPixelBug, bool premultiplyAlpha = false) {
     const bool texturePerspective = (otherMode.textPersp() == G_TP_PERSP);
     const bool applyCorrection = (!texturePerspective && !renderFlagRect(renderFlags));
 
@@ -337,19 +351,20 @@ float4 sampleTexture(OtherMode otherMode, RenderFlags renderFlags, float2 inputU
         numRDPSamples = 1;
     }
     
+    const bool usePremultiplyAlpha = premultiplyAlpha && !gpuTileFlagAlphaIsCvg(gpuTile.flags);
     float4 textureSamples[2];
 
     // Perform the RDP sampling.
 #if USE_FOR_LOOPS
     [unroll]
     for (uint i = 0; i < numRDPSamples; i++) {
-        textureSamples[i] = sampleTextureLevel(rdpTile, gpuTile, filterBilerp, filterAverage, linearFiltering, uvCoord, tlut, canDecodeTMEM, RDPMipLevels[i], usesHDR);
+        textureSamples[i] = sampleTextureLevel(rdpTile, gpuTile, filterBilerp, filterAverage, linearFiltering, uvCoord, tlut, canDecodeTMEM, RDPMipLevels[i], usesHDR, usePremultiplyAlpha);
     }
 #else
-    textureSamples[0] = sampleTextureLevel(rdpTile, gpuTile, filterBilerp, filterAverage, linearFiltering, uvCoord, tlut, canDecodeTMEM, RDPMipLevels[0], usesHDR);
+    textureSamples[0] = sampleTextureLevel(rdpTile, gpuTile, filterBilerp, filterAverage, linearFiltering, uvCoord, tlut, canDecodeTMEM, RDPMipLevels[0], usesHDR, usePremultiplyAlpha);
     
     if (numRDPSamples > 1) {
-        textureSamples[1] = sampleTextureLevel(rdpTile, gpuTile, filterBilerp, filterAverage, linearFiltering, uvCoord, tlut, canDecodeTMEM, RDPMipLevels[1], usesHDR);
+        textureSamples[1] = sampleTextureLevel(rdpTile, gpuTile, filterBilerp, filterAverage, linearFiltering, uvCoord, tlut, canDecodeTMEM, RDPMipLevels[1], usesHDR, usePremultiplyAlpha);
     }
 #endif
 
@@ -361,7 +376,17 @@ float4 sampleTexture(OtherMode otherMode, RenderFlags renderFlags, float2 inputU
     else {
         float4 hiLevel = textureSamples[0];
         float4 loLevel = textureSamples[1];
-        textureColor = lerp(hiLevel, loLevel, frac(mip));
+        if (usePremultiplyAlpha) {
+            hiLevel.rgb *= hiLevel.a;
+            loLevel.rgb *= loLevel.a;
+            textureColor = lerp(hiLevel, loLevel, frac(mip));
+            if (textureColor.a > 1e-5f) {
+                textureColor.rgb /= textureColor.a;
+            }
+        }
+        else {
+            textureColor = lerp(hiLevel, loLevel, frac(mip));
+        }
     }
     
     // Alpha channel in framebuffer textures represent the coverage. A modulo operation must be performed

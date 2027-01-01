@@ -266,6 +266,29 @@ namespace interop {
             }
         }
 
+        bool alphaCycleUsesInput(bool secondCycleInputs, AlphaInput target) constmethod {
+            return (decodeAlphaInput(0, secondCycleInputs) == target) ||
+                   (decodeAlphaInput(1, secondCycleInputs) == target) ||
+                   (decodeAlphaInput(2, secondCycleInputs) == target) ||
+                   (decodeAlphaInput(3, secondCycleInputs) == target);
+        }
+
+        bool usesTextureAlpha(const OtherMode otherMode, uint textureIndex) constmethod {
+            const uint cycleType = otherMode.cycleType();
+            if (cycleType == G_CYC_1CYCLE) {
+                const AlphaInput target = (textureIndex == 0) ? A_TEXEL0 : A_TEXEL1;
+                return alphaCycleUsesInput(true, target);
+            }
+            else if (cycleType == G_CYC_2CYCLE) {
+                const AlphaInput cycle0Target = (textureIndex == 0) ? A_TEXEL0 : A_TEXEL1;
+                const AlphaInput cycle1Target = (textureIndex == 0) ? A_TEXEL1 : A_TEXEL0;
+                return alphaCycleUsesInput(false, cycle0Target) || alphaCycleUsesInput(true, cycle1Target);
+            }
+            else {
+                return false;
+            }
+        }
+
 #ifdef HLSL_CPU
         bool usesTexture(const OtherMode otherMode, uint textureIndex, bool hardwareBugCheck) constmethod {
             const uint32_t cycleType = otherMode.cycleType();

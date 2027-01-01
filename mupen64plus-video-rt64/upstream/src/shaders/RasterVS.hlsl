@@ -12,7 +12,7 @@
 [[vk::push_constant]] ConstantBuffer<RasterParams> gConstants : register(b0, space0);
 
 LIBRARY_EXPORT void RasterVS(const RenderParams rp, in float4 iPosition, in float2 iUV, in float4 iColor, out float4 oPosition, out float2 oUV, out float4 oSmoothColor, out float4 oFlatColor) {
-    float4 ndcPos = iPosition;
+    precise float4 ndcPos = iPosition;
     
     // Skip any sort of transformation on the coordinates when rendering rects.
     if (!renderFlagRect(rp.flags)) {
@@ -53,7 +53,7 @@ void VSMain(
     in float4 iPosition : POSITION
     , in float2 iUV : TEXCOORD
     , in float4 iColor : COLOR
-    , out float4 oPosition : SV_POSITION
+    , out precise float4 oPosition : SV_POSITION
     , out float2 oUV : TEXCOORD
     , out float4 oSmoothColor : COLOR0
 #if defined(DYNAMIC_RENDER_PARAMS) || defined(VERTEX_FLAT_COLOR)
