@@ -1312,7 +1312,7 @@ namespace RT64 {
             visibleTri = (N.z >= 0.0f);
         }
 
-        const FixedRect &scissorRect = state->rdp->scissorRectStack[state->rdp->scissorStackSize - 1];
+        const FixedRect scissorRect = state->rdp->getEffectiveScissorRect();
         if (visibleTri && !scissorRect.isNull()) {
             fbPair.scissorRect.merge(scissorRect);
 

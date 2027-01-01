@@ -1144,6 +1144,31 @@ namespace RT64 {
         }
     }
 
+    FixedRect RDP::getEffectiveScissorRect() const {
+        FixedRect scissorRect = scissorRectStack[scissorStackSize - 1];
+        if (!scissorRect.isNull() && state->ext.enhancementConfig->rect.fixRectLR) {
+            // Some games pass inclusive (width - 1, height - 1) to G_SETSCISSOR
+            // (matching G_FILLRECT's inclusive convention), relying on the N64 VI
+            // hardware's horizontal edge blanking to hide the unrendered final column.
+            // Because RT64 presents the full framebuffer width without VI edge blanking,
+            // snap a full-width scissor within 1 pixel of colorImage.width (and its
+            // paired odd-height bottom edge) up to the exclusive boundary.
+            const uint16_t leftOrigin = extended.scissorLeftOriginStack[scissorStackSize - 1];
+            const uint16_t rightOrigin = extended.scissorRightOriginStack[scissorStackSize - 1];
+            if ((leftOrigin == G_EX_ORIGIN_NONE) && (rightOrigin == G_EX_ORIGIN_NONE) && (colorImage.width >= 256)) {
+                const int32_t ciWidthFixed = int32_t(colorImage.width) * 4;
+                if ((scissorRect.ulx == 0) && (scissorRect.lrx < ciWidthFixed) && ((ciWidthFixed - scissorRect.lrx) <= 4)) {
+                    const int32_t padX = ciWidthFixed - scissorRect.lrx;
+                    scissorRect.lrx = ciWidthFixed;
+                    if ((scissorRect.uly == 0) && (scissorRect.lry >= 120 * 4) && ((scissorRect.lry & 3) == 0) && (((scissorRect.lry >> 2) & 1) == 1)) {
+                        scissorRect.lry += padX;
+                    }
+                }
+            }
+        }
+        return scissorRect;
+    }
+
     void RDP::setConvert(int32_t k0, int32_t k1, int32_t k2, int32_t k3, int32_t k4, int32_t k5) {
         convertK[0] = k0;
         convertK[1] = k1;
@@ -1283,7 +1308,7 @@ namespace RT64 {
         triColorFloats.insert(triColorFloats.end(), col, col + triCount * ColFloatsPerTri);
         drawCall.triangleCount += triCount;
 
-        const FixedRect &scissorRect = state->rdp->scissorRectStack[scissorStackSize - 1];
+        const FixedRect scissorRect = getEffectiveScissorRect();
         if (!scissorRect.isNull()) {
             fbPair.scissorRect.merge(scissorRect);
 
@@ -1329,7 +1354,7 @@ namespace RT64 {
         // different modes require adding an extra coordinate. Since this behavior often breaks detection
         // for widescreen hacks, an enhancement option to fix them is available given they're within the
         // tolerance of one pixel from the scissor coordinates.
-        const FixedRect &scissorRect = state->rdp->scissorRectStack[scissorStackSize - 1];
+        const FixedRect scissorRect = getEffectiveScissorRect();
         const bool fixRectLR = state->ext.enhancementConfig->rect.fixRectLR;
         if (!scissorRect.isNull() && fixRectLR) {
             if ((abs(scissorRect.lrx - lrx) <= 4) && (ulx < scissorRect.lrx)) {

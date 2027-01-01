@@ -103,59 +103,73 @@ namespace RT64 {
         fb.addressStart = address;
         fb.addressEnd = fb.addressStart + fb.imageRowBytes(width) * fb.height;
         // [IJIM fbLifecycle fix, overlap arm] A brand-new FB whose
-        // RAM range overlaps an already-rendered FB at different
-        // geometry inherits that FB's retired-mode pixels (0x25b000
-        // first pair: range inside 0x229000's 448-wide allocation).
-        // Flag it identically. Rendered-only filter (lastWriteType)
-        // excludes garbage-walk FB entries with insane extents.
+        // RAM range is substantially covered by already-rendered FB(s)
+        // at different geometry (including a multi-buffer pool split
+        // across adjacent retired FBs, e.g. 400-wide -> 512-wide
+        // double-buffer reallocation) inherits retired-mode pixels.
+        // Flag it so fullSync / WorkloadQueue clear instead of
+        // uploading stale retired-stride RAM. Requiring >= 50% union
+        // coverage excludes small partial overlaps of adjacent boot FBs.
         {
             static const bool ijimKeepStale2 = (std::getenv("IJIM_FBLC_KEEP_STALE_RAM") != nullptr);
             if (!ijimKeepStale2 && (ijimOldW == 0) && !fb.ijimWidthResetPending) {
-                for (auto &ijimEntry : framebuffers) {
-                    Framebuffer &ijimOther = ijimEntry.second;
-                    if (ijimEntry.first == address) continue;
-                    // Full containment only (0x25b000's range inside
-                    // 0x229000's retired allocation): partial overlaps
-                    // are the normal adjacent boot-FB layout and must
-                    // keep their first RAM upload (measured: broader
-                    // overlaps disturbed boot-phase walks).
-                    // Extents computed from geometry fields, NOT
-                    // other.addressEnd: resetTracking() zeroes
-                    // maxHeight between frames, transiently shrinking
-                    // addressEnd (measured: arm missed 0x25b000).
-                    const uint32_t ijimOtherEnd = ijimOther.addressStart +
-                        ijimOther.imageRowBytes(ijimOther.width) * std::max(ijimOther.maxHeight, ijimOther.height);
-                    const uint32_t ijimFbEnd = address + ((width << siz >> 1) * height);
-                    if ((ijimOther.lastWriteType != Framebuffer::Type::None) &&
-                        (fb.addressStart >= ijimOther.addressStart) &&
-                        (ijimFbEnd <= ijimOtherEnd) &&
-                        ((ijimOther.width != fb.width) || (ijimOther.siz != fb.siz))) {
-                        fb.ijimWidthResetPending = true;
-                        if (ijimFblc) {
-                            fprintf(stderr, "[fblc-overlap-pending] addr=0x%x w=%u siz=%u overlaps rendered 0x%x w=%u siz=%u\n",
-                                address, fb.width, uint32_t(fb.siz), ijimEntry.first, ijimOther.width, uint32_t(ijimOther.siz));
-                            fflush(stderr);
+                const uint32_t fbStart = fb.addressStart;
+                const uint32_t fbBytes = fb.imageRowBytes(width) * height;
+                const uint32_t fbEnd = fbStart + fbBytes;
+                if (fbBytes > 0) {
+                    thread_local std::vector<std::pair<uint32_t, uint32_t>> overlapIntervals;
+                    overlapIntervals.clear();
+                    auto addOverlap = [&](uint32_t otherStart, uint32_t otherEnd, uint32_t otherWidth, uint8_t otherSiz) {
+                        if ((otherWidth == fb.width) && (otherSiz == fb.siz)) {
+                            return;
                         }
-                        break;
+                        const uint32_t s = std::max(fbStart, otherStart);
+                        const uint32_t e = std::min(fbEnd, otherEnd);
+                        if (s < e) {
+                            overlapIntervals.emplace_back(s, e);
+                        }
+                    };
+
+                    for (auto &ijimEntry : framebuffers) {
+                        Framebuffer &ijimOther = ijimEntry.second;
+                        if (ijimEntry.first == address) continue;
+                        if (ijimOther.lastWriteType == Framebuffer::Type::None) continue;
+                        // Extents computed from geometry fields, NOT
+                        // other.addressEnd: resetTracking() zeroes
+                        // maxHeight between frames, transiently shrinking
+                        // addressEnd.
+                        const uint32_t ijimOtherEnd = ijimOther.addressStart +
+                            ijimOther.imageRowBytes(ijimOther.width) * std::max(ijimOther.maxHeight, ijimOther.height);
+                        addOverlap(ijimOther.addressStart, ijimOtherEnd, ijimOther.width, ijimOther.siz);
                     }
-                }
-                // Retired-extent registry arm: the overlapping FB may
-                // already have been discarded/erased from this manager
-                // (measured: 0x229000 gone from the fullSync manager by
-                // the first 0x25b000 get, present in the other manager).
-                if (!fb.ijimWidthResetPending) {
-                    const uint32_t ijimFbEnd2 = address + ((width << siz >> 1) * height);
                     for (const IjimRetiredFb &ijimRec : ijimRetiredFbs) {
-                        if ((fb.addressStart >= ijimRec.start) &&
-                            (ijimFbEnd2 <= ijimRec.end) &&
-                            ((ijimRec.width != fb.width) || (ijimRec.siz != fb.siz))) {
+                        addOverlap(ijimRec.start, ijimRec.end, ijimRec.width, uint8_t(ijimRec.siz));
+                    }
+
+                    if (!overlapIntervals.empty()) {
+                        std::sort(overlapIntervals.begin(), overlapIntervals.end());
+                        uint64_t coveredBytes = 0;
+                        uint32_t curStart = overlapIntervals[0].first;
+                        uint32_t curEnd = overlapIntervals[0].second;
+                        for (size_t i = 1; i < overlapIntervals.size(); i++) {
+                            if (overlapIntervals[i].first <= curEnd) {
+                                curEnd = std::max(curEnd, overlapIntervals[i].second);
+                            }
+                            else {
+                                coveredBytes += uint64_t(curEnd - curStart);
+                                curStart = overlapIntervals[i].first;
+                                curEnd = overlapIntervals[i].second;
+                            }
+                        }
+                        coveredBytes += uint64_t(curEnd - curStart);
+
+                        if ((coveredBytes * 2ull) >= uint64_t(fbBytes)) {
                             fb.ijimWidthResetPending = true;
                             if (ijimFblc) {
-                                fprintf(stderr, "[fblc-overlap-pending-retired] addr=0x%x w=%u siz=%u inside retired rendered 0x%x w=%u siz=%u\n",
-                                    address, fb.width, uint32_t(fb.siz), ijimRec.start, ijimRec.width, ijimRec.siz);
+                                fprintf(stderr, "[fblc-overlap-pending] addr=0x%x w=%u siz=%u covered=%llu/%u bytes\n",
+                                    address, fb.width, uint32_t(fb.siz), (unsigned long long)coveredBytes, fbBytes);
                                 fflush(stderr);
                             }
-                            break;
                         }
                     }
                 }

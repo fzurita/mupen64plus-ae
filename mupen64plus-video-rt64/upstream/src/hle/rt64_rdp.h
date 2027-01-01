@@ -189,6 +189,7 @@ namespace RT64 {
         void setScissor(uint8_t mode, int32_t ulx, int32_t uly, int32_t lrx, int32_t lry, const ExtendedAlignment &extAlignment);
         void pushScissor();
         void popScissor();
+        FixedRect getEffectiveScissorRect() const;
         void setConvert(int32_t k0, int32_t k1, int32_t k2, int32_t k3, int32_t k4, int32_t k5);
         void setKeyR(uint32_t cR, uint32_t sR, uint32_t wR);
         void setKeyGB(uint32_t cG, uint32_t sG, uint32_t wG, uint32_t cB, uint32_t sB, uint32_t wB);

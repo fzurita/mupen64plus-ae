@@ -847,10 +847,17 @@ namespace RT64 {
                     bool deferClearColor = false;
                     bool deferClearDepth = false;
                     if (colorFb != nullptr) {
-                        // Detect if the first draw unconditionally overwrites all pixels of
-                        // colorFb (0..width, 0..height), making a prior clear + RDRAM upload
-                        // completely redundant.
-                        bool fullColorOverwrite = false;
+                        // Detect if the leading draw(s) unconditionally overwrite colorFb:
+                        // - exactFullColorOverwrite: single call covering [0, width] x [0, height],
+                        //   so even a prior clear is redundant when targetMatchesFb.
+                        // - nearFullColorOverwrite: leading opaque full-width rect(s) (FillRect,
+                        //   opaque Copy, or non-blended/non-alpha-tested Rectangle strips) covering
+                        //   [0, >= width - 1] x [0, >= height - 1]. Games that pass inclusive-style
+                        //   scissor bounds (e.g. lrx = width - 1) leave a 1-pixel uncovered edge;
+                        //   skipping the redundant RDRAM upload and clearing to black avoids
+                        //   leaking stale RDRAM bytes into that 1-pixel edge.
+                        bool exactFullColorOverwrite = false;
+                        bool nearFullColorOverwrite = false;
                         if ((fbPair.projectionCount > 0) && (fbPair.projections[0].gameCallCount > 0)) {
                             const Projection &proj0 = fbPair.projections[0];
                             const GameCall &call0 = proj0.gameCalls[0];
@@ -863,20 +870,88 @@ namespace RT64 {
                             if (coversRect && coversScissor) {
                                 const uint32_t cyc = call0.callDesc.otherMode.cycleType();
                                 if (fbPair.fillRectOnly || (cyc == G_CYC_FILL)) {
-                                    fullColorOverwrite = true;
+                                    exactFullColorOverwrite = true;
                                 }
                                 else if ((proj0.type == Projection::Type::Rectangle) && (cyc == G_CYC_COPY) &&
                                     (call0.callDesc.otherMode.alphaCompare() == G_AC_NONE)) {
-                                    fullColorOverwrite = true;
+                                    exactFullColorOverwrite = true;
+                                }
+                            }
+
+                            if (exactFullColorOverwrite) {
+                                nearFullColorOverwrite = true;
+                            }
+                            else if ((colorFb->width >= 2) && (colorFb->height >= 2)) {
+                                const int32_t minRight = int32_t(colorFb->width) - 1;
+                                const int32_t minBottom = int32_t(colorFb->height) - 1;
+                                int32_t coveredBottom = -1;
+                                bool stopScan = false;
+                                for (uint32_t p = 0; (p < fbPair.projectionCount) && !stopScan && !nearFullColorOverwrite; p++) {
+                                    const Projection &proj = fbPair.projections[p];
+                                    for (uint32_t d = 0; (d < proj.gameCallCount) && !stopScan && !nearFullColorOverwrite; d++) {
+                                        const GameCall &call = proj.gameCalls[d];
+                                        const interop::OtherMode &om = call.callDesc.otherMode;
+                                        const uint32_t cyc = om.cycleType();
+                                        bool isOpaqueRect = false;
+                                        if (fbPair.fillRectOnly || (cyc == G_CYC_FILL)) {
+                                            isOpaqueRect = true;
+                                        }
+                                        else if (proj.type == Projection::Type::Rectangle) {
+                                            if (cyc == G_CYC_COPY) {
+                                                isOpaqueRect = (om.alphaCompare() == G_AC_NONE);
+                                            }
+                                            else if ((cyc == G_CYC_1CYCLE) || (cyc == G_CYC_2CYCLE)) {
+                                                isOpaqueRect = !om.zCmp() && (om.alphaCompare() == G_AC_NONE) &&
+                                                    !om.cvgXAlpha() && !om.forceBlend() && !om.clrOnCvg();
+                                            }
+                                        }
+                                        if (!isOpaqueRect) {
+                                            stopScan = true;
+                                            break;
+                                        }
+                                        const FixedRect &r = call.callDesc.rect;
+                                        const FixedRect &s = call.callDesc.scissorRect;
+                                        if (r.isNull() || s.isNull()) {
+                                            stopScan = true;
+                                            break;
+                                        }
+                                        const int32_t clipL = std::max(r.left(false), s.left(false));
+                                        const int32_t clipR = std::min(r.right(true), s.right(true));
+                                        const int32_t clipT = std::max(r.top(false), s.top(false));
+                                        const int32_t clipB = std::min(r.bottom(true), s.bottom(true));
+                                        if ((clipL > 0) || (clipR < minRight) || (clipB <= clipT)) {
+                                            stopScan = true;
+                                            break;
+                                        }
+                                        if (coveredBottom < 0) {
+                                            if (clipT > 0) {
+                                                stopScan = true;
+                                                break;
+                                            }
+                                            coveredBottom = clipB;
+                                        }
+                                        else if (clipT <= coveredBottom) {
+                                            coveredBottom = std::max(coveredBottom, clipB);
+                                        }
+                                        else {
+                                            stopScan = true;
+                                            break;
+                                        }
+                                        if (coveredBottom >= minBottom) {
+                                            nearFullColorOverwrite = true;
+                                        }
+                                    }
                                 }
                             }
                         }
+
+                        const bool skipStaleColorRam = colorFb->ijimWidthResetPending;
 
                         if (colorImg.formatChanged) {
                             colorFb->discardLastWrite();
                         }
                         else if (colorFb->isLastWriteDifferent(Framebuffer::Type::Color)) {
-                            if (!fullColorOverwrite) {
+                            if (!exactFullColorOverwrite) {
                                 RenderTargetKey otherColorTargetKey(colorFb->addressStart, colorFb->width, colorFb->siz, colorFb->lastWriteType);
                                 RenderTarget &otherColorTarget = targetManager.get(otherColorTargetKey);
                                 if (!otherColorTarget.isEmpty()) {
@@ -893,10 +968,14 @@ namespace RT64 {
 
                         if (colorImg.formatChanged) {
                             const bool targetMatchesFb = (colorTarget->width == targetWidth) && (colorTarget->height == targetHeight);
-                            if (fullColorOverwrite) {
+                            if (exactFullColorOverwrite) {
                                 if (!targetMatchesFb) {
                                     deferClearColor = true;
                                 }
+                                colorFb->readHeight = colorFb->height;
+                            }
+                            else if (skipStaleColorRam || nearFullColorOverwrite) {
+                                deferClearColor = true;
                                 colorFb->readHeight = colorFb->height;
                             }
                             else {
@@ -932,7 +1011,17 @@ namespace RT64 {
                         }
 
                         if (colorFb->height > colorFb->readHeight) {
-                            if (fullColorOverwrite && (colorFb->readHeight == 0)) {
+                            if (exactFullColorOverwrite && (colorFb->readHeight == 0)) {
+                                const bool targetMatchesFb = (colorTarget->width == targetWidth) && (colorTarget->height == targetHeight);
+                                if (!targetMatchesFb) {
+                                    deferClearColor = true;
+                                }
+                                colorFb->readHeight = colorFb->height;
+                            }
+                            else if (skipStaleColorRam || nearFullColorOverwrite) {
+                                if (colorFb->readHeight == 0) {
+                                    deferClearColor = true;
+                                }
                                 colorFb->readHeight = colorFb->height;
                             }
                             else {
@@ -954,11 +1043,17 @@ namespace RT64 {
                     if (depthFb != nullptr) {
                         depthFbTypeChanged = (depthFb->lastWriteType == Framebuffer::Type::Color);
 
+                        const bool skipStaleDepthRam = depthFb->ijimWidthResetPending;
                         const bool fullDepthClearPair = fbPair.fastPaths.clearDepthOnly &&
                             (fbPair.drawColorRect.left(false) <= 0) && (fbPair.drawColorRect.top(false) <= 0) &&
                             (fbPair.drawColorRect.right(true) >= int32_t(depthFb->width)) &&
                             (fbPair.drawColorRect.bottom(true) >= int32_t(depthFb->height)) &&
                             (depthTarget->width == targetWidth) && (depthTarget->height == targetHeight);
+                        const bool nearFullDepthClearPair = fbPair.fastPaths.clearDepthOnly &&
+                            (depthFb->width >= 2) && (depthFb->height >= 2) &&
+                            (fbPair.drawColorRect.left(false) <= 0) && (fbPair.drawColorRect.top(false) <= 0) &&
+                            (fbPair.drawColorRect.right(true) >= int32_t(depthFb->width) - 1) &&
+                            (fbPair.drawColorRect.bottom(true) >= int32_t(depthFb->height) - 1);
 
                         bool imgFormatChanged = (colorFb == nullptr) ? colorImg.formatChanged : depthImg.formatChanged;
                         if (imgFormatChanged) {
@@ -982,6 +1077,10 @@ namespace RT64 {
 
                         if (imgFormatChanged) {
                             if (fullDepthClearPair) {
+                                depthFb->readHeight = depthFb->height;
+                            }
+                            else if (skipStaleDepthRam || nearFullDepthClearPair) {
+                                deferClearDepth = true;
                                 depthFb->readHeight = depthFb->height;
                             }
                             else {
@@ -1019,6 +1118,12 @@ namespace RT64 {
 
                         if (depthFb->height > depthFb->readHeight) {
                             if (fullDepthClearPair && (depthFb->readHeight == 0)) {
+                                depthFb->readHeight = depthFb->height;
+                            }
+                            else if (skipStaleDepthRam || nearFullDepthClearPair) {
+                                if (depthFb->readHeight == 0) {
+                                    deferClearDepth = true;
+                                }
                                 depthFb->readHeight = depthFb->height;
                             }
                             else {
