@@ -225,6 +225,7 @@
     <string name="categoryGlide64Advanced_title">Configurações avançadas do Glide64</string>
     <string name="categoryAngrylion_title">Configurações do Angrylion RDP Plus</string>
     <string name="categoryParallel_title">Configurações do Parallel RDP</string>
+    <string name="categoryRt64_title">Configurações do RT64</string>
     <string name="categoryLibrary_title">Biblioteca</string>
     <string name="categoryDisplay_title">Display</string>
     <string name="categoryShaders_title">Shaders</string>
@@ -406,6 +407,7 @@
 <small>(adaptado de Rice Video v6.1.0(b))</small></string>
     <string name="videoPlugin_entryAngrylion">angrylion-rdp-plus\n<small>(renderizador por software angrylion-rdp-plus)</small></string>
     <string name="videoPlugin_entryParallel">Parallel\n<small>(renderizador Vulkan Parallel)</small></string>
+    <string name="videoPlugin_entryRt64">RT64\n<small>(renderizador Vulkan RT64)</small></string>
     <string name="videoPlugin_entryGlide64">gles2glide64
 <small>(adaptado de Glide64 Final (10th Anniversary))</small></string>
     <string name="videoPlugin_entryGliden64">gliden64\n<small>(GLideN64 beta)</small></string>
@@ -616,6 +618,45 @@
     <string name="parallel_native_texture_lod_summary">Usa cálculo nativo de LOD de textura ao fazer upscaling, funcionando como um viés de LOD</string>
     <string name="parallel_native_res_text_rect_title">TEX_RECT em resolução nativa</string>
     <string name="parallel_native_res_text_rect_summary">Primitivas TEX_RECT geralmente devem ser renderizadas em resolução nativa para evitar emendas visíveis</string>
+
+    <string name="rt64_resolution_mode_title">Modo de resolução</string>
+    <string name="rt64_resolution_mode_original">Original (1x)</string>
+    <string name="rt64_resolution_mode_window_scale">Escala inteira da janela</string>
+    <string name="rt64_resolution_mode_manual">Multiplicador manual</string>
+    <string name="rt64_resolution_scale_title">Multiplicador de resolução manual</string>
+    <string name="rt64_aspect_ratio_title">Proporção de tela</string>
+    <string name="rt64_aspect_ratio_original">Original (4:3)</string>
+    <string name="rt64_aspect_ratio_expand">Tela ampla (Expandir)</string>
+    <string name="rt64_antialiasing_title">Antisserrilhamento (MSAA)</string>
+    <string name="rt64_antialiasing_none">Nenhum (Recomendado para dispositivos móveis)</string>
+    <string name="rt64_antialiasing_2x">2x MSAA</string>
+    <string name="rt64_antialiasing_4x">4x MSAA</string>
+    <string name="rt64_filtering_title">Filtragem de saída</string>
+    <string name="rt64_filtering_nearest">Mais próximo</string>
+    <string name="rt64_filtering_linear">Linear</string>
+    <string name="rt64_filtering_aa_pixel">Escala de pixels com antisserrilhamento</string>
+    <string name="rt64_display_buffering_title">Buffer de exibição</string>
+    <string name="rt64_display_buffering_double">Buffer duplo</string>
+    <string name="rt64_display_buffering_triple">Buffer triplo</string>
+    <string name="rt64_color_format_title">Formato de cor interno</string>
+    <string name="rt64_color_format_standard">Padrão 8 bits (Recomendado para dispositivos móveis)</string>
+    <string name="rt64_color_format_high">Alto 16 bits (Quando suportado pela GPU)</string>
+    <string name="rt64_three_point_filtering_title">Filtragem de textura de 3 pontos N64</string>
+    <string name="rt64_upscale_2d_title">Upscaling de elementos 2D</string>
+    <string name="rt64_upscale_2d_original">Original</string>
+    <string name="rt64_upscale_2d_scaled_only">Apenas escalados</string>
+    <string name="rt64_upscale_2d_all">Todos</string>
+    <string name="rt64_remove_black_borders_title">Remover bordas pretas</string>
+    <string name="rt64_refresh_rate_title">Taxa de atualização / Interpolação</string>
+    <string name="rt64_refresh_rate_original">Original</string>
+    <string name="rt64_refresh_rate_display">Igualar à tela</string>
+    <string name="rt64_refresh_rate_manual">Meta manual</string>
+    <string name="rt64_refresh_rate_target_title">Taxa de atualização alvo manual (Hz)</string>
+    <string name="rt64_present_fit_title">Ajuste de apresentação</string>
+    <string name="rt64_present_fit_fit">Ajustar</string>
+    <string name="rt64_present_fit_zoom_crop">Zoom / Recortar</string>
+    <string name="rt64_present_fit_stretch">Esticar</string>
+    <string name="rt64_deinterlace_title">Desentrelaçar</string>
 
     <string name="glide64mk2_game_default">Padrão do jogo</string>
     <string name="glide64mk2_disable">Desativar</string>
