@@ -64,6 +64,7 @@ import paulscode.android.mupen64plusae.util.DriveServiceHelper;
 import paulscode.android.mupen64plusae.util.FileUtil;
 import paulscode.android.mupen64plusae.util.GoogleDriveAuthHelper;
 import paulscode.android.mupen64plusae.util.GoogleDriveFileHolder;
+import paulscode.android.mupen64plusae.util.Notifier;
 
 @SuppressWarnings("FieldCanBeLocal")
 public class DownloadFromGoogleDriveService extends Service
@@ -162,6 +163,12 @@ public class DownloadFromGoogleDriveService extends Service
         return FileUtil.getDocumentFileTree(getApplicationContext(), Uri.fromFile(gameDataFolder));
     }
 
+    private void showToastOnMainThread(final String message)
+    {
+        new Handler(Looper.getMainLooper()).post(() ->
+                Notifier.showToast(getApplicationContext(), message));
+    }
+
     // Handler that receives messages from the thread
     private final class ServiceHandler extends Handler {
         ServiceHandler(Looper looper) {
@@ -221,7 +228,10 @@ public class DownloadFromGoogleDriveService extends Service
                 downloadItems.add(downloadItem);
             }
 
-            if (accessToken != null && (singleGame || allData)) {
+            if (accessToken == null) {
+                Log.e("DownloadFromGDrive", "Unable to download: Google Drive access token is null");
+                showToastOnMainThread("Not signed in to Google Drive");
+            } else if (singleGame || allData) {
                 DocumentFile destData;
                 if (mGlobalPrefs.useExternalStorge) {
                     destData = getExternalParentGameFolder();
@@ -229,7 +239,10 @@ public class DownloadFromGoogleDriveService extends Service
                     destData = getInternalParentGameFolder();
                 }
 
-                if (destData != null) {
+                if (destData == null) {
+                    Log.e("DownloadFromGDrive", "Unable to resolve destination game data parent folder");
+                    showToastOnMainThread("Unable to access game data folder");
+                } else {
                     String token = accessToken;
                     for (int attempt = 0; attempt < 2; attempt++) {
                         DriveServiceHelper driveServiceHelper = new DriveServiceHelper(
@@ -238,37 +251,47 @@ public class DownloadFromGoogleDriveService extends Service
                             File gameDataFolder = new File(mAppData.gameDataDir);
                             DocumentFile gameDataDir = FileUtil.createFolderIfNotPresent(getApplicationContext(), destData, gameDataFolder.getName());
 
+                            if (gameDataDir == null || TextUtils.isEmpty(gameDataDir.getName())) {
+                                Log.e("DownloadFromGDrive", "Unable to access or create local GameData folder");
+                                showToastOnMainThread("Unable to access game data folder");
+                                break;
+                            }
+
                             GoogleDriveFileHolder gameFolder = driveServiceHelper.getExistingFolder(getString(R.string.app_name_pro), null);
 
-                            if (gameFolder != null && gameDataDir != null && !TextUtils.isEmpty(gameDataDir.getName())) {
-                                List<GoogleDriveFileHolder> files = driveServiceHelper.queryFiles(gameFolder.getId());
+                            if (gameFolder == null) {
+                                Log.w("DownloadFromGDrive", "No Google Drive backup folder found");
+                                showToastOnMainThread("No Google Drive backup found");
+                                break;
+                            }
 
-                                for (GoogleDriveFileHolder file : files) {
-                                    int maxStringLength = 30;
-                                    int endIndex = Math.min(file.getName().length(), maxStringLength);
+                            List<GoogleDriveFileHolder> files = driveServiceHelper.queryFiles(gameFolder.getId());
 
-                                    if (containsSimlar(downloadItems, file.getName())) {
-                                        mCurrentDialogText = file.getName().substring(0, endIndex);
-                                        if (mListener != null && mListener.GetProgressDialog() != null) {
-                                            mListener.GetProgressDialog().setText(mCurrentDialogText);
-                                        }
+                            for (GoogleDriveFileHolder file : files) {
+                                int maxStringLength = 30;
+                                int endIndex = Math.min(file.getName().length(), maxStringLength);
 
-                                        // First delete the old before downloading
-                                        DocumentFile gameDataFile = gameDataDir.findFile(file.getName());
-
-                                        if (gameDataFile != null) {
-                                            FileUtil.deleteFolder(gameDataFile);
-                                        }
-
-                                        // Then actually download
-                                        if (!driveServiceHelper.downloadFolder(getApplicationContext(), gameDataDir, file))
-                                        {
-                                            Log.d("DownloadFromGDrive", "Unable to download folder");
-                                        }
+                                if (containsSimlar(downloadItems, file.getName())) {
+                                    mCurrentDialogText = file.getName().substring(0, endIndex);
+                                    if (mListener != null && mListener.GetProgressDialog() != null) {
+                                        mListener.GetProgressDialog().setText(mCurrentDialogText);
                                     }
 
-                                    if (mbStopped) break;
+                                    // First delete the old before downloading
+                                    DocumentFile gameDataFile = gameDataDir.findFile(file.getName());
+
+                                    if (gameDataFile != null) {
+                                        FileUtil.deleteFolder(gameDataFile);
+                                    }
+
+                                    // Then actually download
+                                    if (!driveServiceHelper.downloadFolder(getApplicationContext(), gameDataDir, file))
+                                    {
+                                        Log.d("DownloadFromGDrive", "Unable to download folder");
+                                    }
                                 }
+
+                                if (mbStopped) break;
                             }
                             break;
                         } catch (GoogleJsonResponseException e) {
@@ -279,10 +302,12 @@ public class DownloadFromGoogleDriveService extends Service
                                     continue;
                                 }
                             }
-                            e.printStackTrace();
+                            Log.e("DownloadFromGDrive", "Google Drive API error during download", e);
+                            showToastOnMainThread("Google Drive download failed");
                             break;
                         } catch (IOException e) {
-                            e.printStackTrace();
+                            Log.e("DownloadFromGDrive", "IO error during Google Drive download", e);
+                            showToastOnMainThread("Google Drive download failed");
                             break;
                         }
                     }
