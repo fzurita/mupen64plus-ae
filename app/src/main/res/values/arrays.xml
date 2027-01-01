@@ -1244,7 +1244,7 @@
         <item>1</item>
         <item>2</item>
     </string-array>
-    <string name="rt64_antialiasing_default" translatable="false">0</string>
+    <string name="rt64_antialiasing_default" translatable="false">1</string>
 
     <!-- RT64 Filtering -->
     <string-array name="rt64_filtering_entries">

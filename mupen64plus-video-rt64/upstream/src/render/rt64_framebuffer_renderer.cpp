@@ -632,7 +632,7 @@ namespace RT64 {
                 const interop::RSPVertexTestZCB &testZCB = drawCall.vertexTestZ;
                 switchToDepthRead();
 
-                const bool useMSAA = (fbStorage->colorTarget->multisampling.sampleCount > 0);
+                const bool useMSAA = (fbStorage->colorTarget->multisampling.sampleCount > 1);
                 const auto &rspVertexTestZ = useMSAA ? shaderLibrary->rspVertexTestZMS : shaderLibrary->rspVertexTestZ;
                 worker->commandList->barriers(RenderBarrierStage::COMPUTE, RenderBufferBarrier(testZIndexBuffer, RenderBufferAccess::WRITE));
                 worker->commandList->setPipeline(rspVertexTestZ.pipeline.get());

@@ -35,7 +35,7 @@ public class Rt64Prefs {
         resolutionMode = getSafeInt(emulationProfile, "rt64ResolutionMode", 1);
         resolutionScale = getSafeInt(emulationProfile, "rt64ResolutionScale", 2);
         aspectRatio = getSafeInt(emulationProfile, "rt64AspectRatio", 0);
-        antialiasing = getSafeInt(emulationProfile, "rt64Antialiasing", 0);
+        antialiasing = getSafeInt(emulationProfile, "rt64Antialiasing", 1);
         filtering = getSafeInt(emulationProfile, "rt64Filtering", 1);
         displayBuffering = getSafeInt(emulationProfile, "rt64DisplayBuffering", 1);
         internalColorFormat = getSafeInt(emulationProfile, "rt64InternalColorFormat", 0);

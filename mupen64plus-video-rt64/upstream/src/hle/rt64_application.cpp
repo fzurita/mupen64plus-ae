@@ -397,13 +397,35 @@ namespace RT64 {
             return SetupResult::GraphicsDeviceNotFound;
         }
 
-        // Before configuring multisampling, make sure the device actually supports it for the formats we'll use. If it doesn't, turn off antialiasing in the configuration.
+        auto resolveSupportedAntialiasing = [](UserConfiguration::Antialiasing requested, RenderSampleCounts supported) {
+            if (requested == UserConfiguration::Antialiasing::None) {
+                return UserConfiguration::Antialiasing::None;
+            }
+            if ((supported & UserConfiguration::msaaSampleCount(requested)) != 0) {
+                return requested;
+            }
+            // ARM Mali GPUs typically expose 1x/4x (0b101+) without 2x MSAA; promote 2x requests to 4x
+            // rather than silently disabling antialiasing.
+            if (requested == UserConfiguration::Antialiasing::MSAA2X) {
+                if ((supported & RenderSampleCount::COUNT_4) != 0) {
+                    return UserConfiguration::Antialiasing::MSAA4X;
+                }
+                return UserConfiguration::Antialiasing::None;
+            }
+            if (requested == UserConfiguration::Antialiasing::MSAA8X && ((supported & RenderSampleCount::COUNT_4) != 0)) {
+                return UserConfiguration::Antialiasing::MSAA4X;
+            }
+            if ((supported & RenderSampleCount::COUNT_2) != 0) {
+                return UserConfiguration::Antialiasing::MSAA2X;
+            }
+            return UserConfiguration::Antialiasing::None;
+        };
+
+        // Before configuring multisampling, make sure the device actually supports it for the formats we'll use.
         const RenderSampleCounts colorSampleCounts = device->getSampleCountsSupported(RenderTarget::colorBufferFormat(usesHDR));
         const RenderSampleCounts depthSampleCounts = device->getSampleCountsSupported(RenderTarget::depthBufferFormat());
         const RenderSampleCounts commonSampleCounts = colorSampleCounts & depthSampleCounts;
-        if ((commonSampleCounts & userConfig.msaaSampleCount()) == 0) {
-            userConfig.antialiasing = UserConfiguration::Antialiasing::None;
-        }
+        userConfig.antialiasing = resolveSupportedAntialiasing(userConfig.antialiasing, commonSampleCounts);
 
         // Create the shader library.
         const RenderMultisampling multisampling = RasterShader::generateMultisamplingPattern(userConfig.msaaSampleCount(), device->getCapabilities().sampleLocations);
@@ -1341,6 +1363,24 @@ namespace RT64 {
             return;
         }
 #   endif
+
+        const RenderSampleCounts colorSampleCounts = device->getSampleCountsSupported(RenderTarget::colorBufferFormat(shaderLibrary->usesHDR));
+        const RenderSampleCounts depthSampleCounts = device->getSampleCountsSupported(RenderTarget::depthBufferFormat());
+        const RenderSampleCounts commonSampleCounts = colorSampleCounts & depthSampleCounts;
+        if ((userConfig.antialiasing != UserConfiguration::Antialiasing::None) && ((commonSampleCounts & userConfig.msaaSampleCount()) == 0)) {
+            if (userConfig.antialiasing == UserConfiguration::Antialiasing::MSAA2X && ((commonSampleCounts & RenderSampleCount::COUNT_4) != 0)) {
+                userConfig.antialiasing = UserConfiguration::Antialiasing::MSAA4X;
+            }
+            else if (userConfig.antialiasing == UserConfiguration::Antialiasing::MSAA8X && ((commonSampleCounts & RenderSampleCount::COUNT_4) != 0)) {
+                userConfig.antialiasing = UserConfiguration::Antialiasing::MSAA4X;
+            }
+            else if ((commonSampleCounts & RenderSampleCount::COUNT_2) != 0) {
+                userConfig.antialiasing = UserConfiguration::Antialiasing::MSAA2X;
+            }
+            else {
+                userConfig.antialiasing = UserConfiguration::Antialiasing::None;
+            }
+        }
 
         // Destroy shader cache by waiting for the queues to be idle.
         destroyShaderCache();

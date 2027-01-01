@@ -5279,16 +5279,27 @@ namespace plume {
     }
 
     RenderSampleCounts VulkanDevice::getSampleCountsSupported(RenderFormat format) const {
-        if (RenderFormatIsDepth(format)) {
-            return RenderSampleCounts(
-                physicalDeviceProperties.limits.framebufferDepthSampleCounts &
-                physicalDeviceProperties.limits.sampledImageDepthSampleCounts);
+        const bool isDepth = RenderFormatIsDepth(format);
+        VkSampleCountFlags counts = isDepth
+            ? (physicalDeviceProperties.limits.framebufferDepthSampleCounts &
+               physicalDeviceProperties.limits.sampledImageDepthSampleCounts)
+            : (physicalDeviceProperties.limits.framebufferColorSampleCounts &
+               physicalDeviceProperties.limits.sampledImageColorSampleCounts);
+
+        VkImageFormatProperties formatProps = {};
+        const VkImageUsageFlags usage =
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+            VK_IMAGE_USAGE_SAMPLED_BIT |
+            (isDepth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        if (vkGetPhysicalDeviceImageFormatProperties(physicalDevice, resolveFormat(format), VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0, &formatProps) == VK_SUCCESS) {
+            counts &= formatProps.sampleCounts;
         }
         else {
-            return RenderSampleCounts(
-                physicalDeviceProperties.limits.framebufferColorSampleCounts &
-                physicalDeviceProperties.limits.sampledImageColorSampleCounts);
+            counts = VK_SAMPLE_COUNT_1_BIT;
         }
+
+        return RenderSampleCounts(counts);
     }
 
     namespace {

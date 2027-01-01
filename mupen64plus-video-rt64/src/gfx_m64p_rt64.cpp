@@ -306,7 +306,7 @@ EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle CoreLibHandle, void *Con
             g_configSetDefaultInt(g_configVideoRT64, KEY_RESOLUTION_MODE, 1, "0=Original, 1=Window Integer Scale, 2=Manual");
             g_configSetDefaultInt(g_configVideoRT64, KEY_RESOLUTION_SCALE, 2, "Manual resolution multiplier (1-4)");
             g_configSetDefaultInt(g_configVideoRT64, KEY_ASPECT_RATIO, 0, "0=Original (4:3), 1=Widescreen (Expand)");
-            g_configSetDefaultInt(g_configVideoRT64, KEY_ANTIALIASING, 0, "0=None, 1=2x MSAA, 2=4x MSAA");
+            g_configSetDefaultInt(g_configVideoRT64, KEY_ANTIALIASING, 1, "0=None, 1=2x MSAA, 2=4x MSAA");
             g_configSetDefaultInt(g_configVideoRT64, KEY_FILTERING, 1, "0=Nearest, 1=Linear, 2=Anti-aliased Pixel Scaling");
             g_configSetDefaultInt(g_configVideoRT64, KEY_DISPLAY_BUFFERING, 1, "0=Double Buffering, 1=Triple Buffering");
             g_configSetDefaultInt(g_configVideoRT64, KEY_INTERNAL_COLOR_FORMAT, 0, "0=Standard (8-bit, mobile friendly), 1=High (16-bit)");
@@ -486,8 +486,9 @@ EXPORT int CALL RomOpen(void) {
     g_app->updateEnhancementConfig();
 
     g_romOpen = true;
-    logMessage(M64MSG_INFO, "RT64 Vulkan plugin initialized (%dx%d, refreshMode=%d, targetHz=%u, displayHz=%d, buffering=%d)",
+    logMessage(M64MSG_INFO, "RT64 Vulkan plugin initialized (%dx%d, msaa=%ux, refreshMode=%d, targetHz=%u, displayHz=%d, buffering=%d)",
                g_windowWidth, g_windowHeight,
+               g_app->userConfig.msaaSampleCount(),
                static_cast<int>(g_app->userConfig.refreshRate),
                g_app->userConfig.refreshRateTarget,
                displayRefreshHz,

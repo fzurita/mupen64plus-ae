@@ -20,8 +20,14 @@
 #include "rt64_shader_library.h"
 #include "rt64_shader_compiler.h"
 
-// Require the use of sample locations for MSAA.
+// Require programmable sample locations for MSAA on desktop where custom sample positions
+// match N64's half-pixel offset. On Android TBDR GPUs, VK_EXT_sample_locations is disabled/
+// unsupported, so allow standard Vulkan MSAA sample positions instead of silently disabling MSAA.
+#if defined(__ANDROID__)
+#define SAMPLE_LOCATIONS_REQUIRED 0
+#else
 #define SAMPLE_LOCATIONS_REQUIRED 1
+#endif
 
 namespace RT64 {
     struct OptimizerCacheSPIRV {
