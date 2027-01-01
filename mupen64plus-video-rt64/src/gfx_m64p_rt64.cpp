@@ -33,6 +33,7 @@
 #include "m64p_vidext.h"
 
 #include "hle/rt64_application.h"
+#include "xxHash/xxh3.h"
 
 namespace {
     constexpr int PLUGIN_VERSION = 0x010000;
@@ -522,7 +523,25 @@ EXPORT void CALL ProcessDList(void) {
     const uint32_t ucodeData = *reinterpret_cast<const uint32_t *>(g_gfx.DMEM + TASK_UCODE_DATA);
     const uint32_t dlStart = (*reinterpret_cast<const uint32_t *>(g_gfx.DMEM + TASK_DATA_PTR)) & 0x00FFFFFFU;
 
+    const uint32_t prevText = g_app->interpreter->UCode.textAddress;
+    const uint32_t prevData = g_app->interpreter->UCode.dataAddress;
     g_app->interpreter->loadUCodeGBI(ucodeText, ucodeData, true);
+    const uint32_t curText = g_app->interpreter->UCode.textAddress;
+    const uint32_t curData = g_app->interpreter->UCode.dataAddress;
+    if (curText != prevText || curData != prevData) {
+        if (g_app->interpreter->hleGBI != nullptr) {
+            RT64_LOGI("Loaded HLE GBI ucode=%u (text=0x%06X data=0x%06X)",
+                      static_cast<unsigned>(g_app->interpreter->hleGBI->ucode), curText, curData);
+        } else {
+            const uint64_t tHash = (curText + 0x1000u <= 0x800000u)
+                ? XXH3_64bits(g_gfx.RDRAM + curText, 0x1000) : 0ULL;
+            const uint64_t dHash = (curData + 0x100u <= 0x800000u)
+                ? XXH3_64bits(g_gfx.RDRAM + curData, 0x100) : 0ULL;
+            RT64_LOGW("Unrecognized HLE GBI (text=0x%06X h1000=0x%016llX, data=0x%06X h100=0x%016llX)",
+                      curText, static_cast<unsigned long long>(tHash),
+                      curData, static_cast<unsigned long long>(dHash));
+        }
+    }
     if (g_app->interpreter->hleGBI == nullptr) {
         // Fallback: signal interrupts so the game does not deadlock on an unrecognized HLE ucode.
         if (g_app->state != nullptr) {

@@ -291,6 +291,7 @@ namespace RT64 {
                 rsp->modelViewProjChanged = true;
                 rsp->setFog(0x0100, 0x0000);
                 rsp->fogChanged = true;
+                rsp->setClipRatioAll(2);
                 rsp->textureState = RSP::TextureState();
             }
 
@@ -301,8 +302,10 @@ namespace RT64 {
         bool checkChunkBoundary(State *state, DisplayList **dl) {
             if (*dl != nullptr && *dl >= f5dlStack[f5dlDepth].chunkEnd) {
                 const uint32_t next = f5dlStack[f5dlDepth].nextChunk;
-                enterChunk(state, next, dl, false);
-                return true;
+                if (next != 0) {
+                    enterChunk(state, next, dl, false);
+                    return true;
+                }
             }
             return false;
         }
@@ -429,7 +432,7 @@ namespace RT64 {
 
         static void rogueMatrix(State *state, DisplayList **dl) {
             s_cntMtx++;
-            const uint32_t phys = (*dl)->w1 & RDRAM_ADDR_MASK;
+            const uint32_t phys = state->rsp->fromSegmentedMasked((*dl)->w1);
             const uint8_t params = static_cast<uint8_t>((*dl)->p0(16, 8));
             if (phys + 64u > RDRAMSize) return;
             RSP *rsp = state->rsp.get();
@@ -512,7 +515,7 @@ namespace RT64 {
         static void rogueColorBatch(State *state, DisplayList **dl) {
             s_cntCol++;
             uint32_t len = ((*dl)->w0 & 0xFFFFu) + 1u;
-            const uint32_t phys = (*dl)->w1 & RDRAM_ADDR_MASK;
+            const uint32_t phys = state->rsp->fromSegmentedMasked((*dl)->w1);
             if (len > sizeof(rogueColors)) len = sizeof(rogueColors);
             if (phys >= RDRAMSize) return;
             if (phys + len > RDRAMSize) len = RDRAMSize - phys;
@@ -550,7 +553,7 @@ namespace RT64 {
         static void rogueVertexBatch(State *state, DisplayList **dl) {
             s_cntVtx++;
             uint32_t count = ((*dl)->w0 >> 10) & 0x3Fu;
-            const uint32_t phys = (*dl)->w1 & RDRAM_ADDR_MASK;
+            const uint32_t phys = state->rsp->fromSegmentedMasked((*dl)->w1);
             if (count == 0) return;
             if (count > 32u) count = 32u;
             if (phys + count * 8u > RDRAMSize) return;
@@ -775,11 +778,11 @@ namespace RT64 {
 
         // ---- 0x06 / 0x07 / 0xB5 / 0xB8: Chunk-chain control flow ----
         static void rogueRunDl(State *state, DisplayList **dl) {
-            pushSubDl(state, dl, (*dl)->w1, *dl);
+            pushSubDl(state, dl, state->rsp->fromSegmentedMasked((*dl)->w1), *dl);
         }
 
         static void rogueBranchDl(State *state, DisplayList **dl) {
-            enterChunk(state, (*dl)->w1, dl, true);
+            enterChunk(state, state->rsp->fromSegmentedMasked((*dl)->w1), dl, true);
         }
 
         static void rogueJumpDl(State *state, DisplayList **dl) {
@@ -905,14 +908,25 @@ namespace RT64 {
         }
 
         static void rogueSetGeometryMode(State *state, DisplayList **dl) {
-            state->rsp->setGeometryMode((*dl)->w1);
+            state->rsp->setGeometryMode((*dl)->w1 & 0x3FFFFFFFu);
         }
 
-        // ---- 0xBC: G_MOVEWORD (fog mul/off, perspNorm) ----
+        // ---- 0xBC: G_MOVEWORD (clip, segment, fog mul/off, perspNorm) ----
         static void rogueMoveWord(State *state, DisplayList **dl) {
             const uint32_t idx = (*dl)->w0 & 0xFFu;
             const uint32_t w1 = (*dl)->w1;
-            if (idx == 0x08u) {
+            if (idx == G_MW_CLIP) {
+                const uint32_t offset = (*dl)->p0(8, 16);
+                if (offset >= G_MWO_CLIP_RNX) {
+                    const uint32_t edge = (offset - G_MWO_CLIP_RNX) / 8u;
+                    if (edge < 4u) {
+                        const int16_t val = static_cast<int16_t>(w1 & 0xFFFFu);
+                        state->rsp->setClipRatioEdge(static_cast<uint8_t>(edge), val);
+                    }
+                }
+            } else if (idx == 0x06u) {
+                state->rsp->setSegment((*dl)->p0(10, 4), w1);
+            } else if (idx == 0x08u) {
                 state->rsp->fog.mul = float(static_cast<int32_t>(w1)) * (255.0f / 65536.0f);
                 state->rsp->fogChanged = true;
             } else if (idx == 0x0Au) {
@@ -1213,6 +1227,7 @@ namespace RT64 {
                 setRogueModelGroupId(rsp, G_EX_ID_AUTO);
                 rsp->setFog(0x0100, 0x0000);
                 rsp->fogChanged = true;
+                rsp->setClipRatioAll(2);
                 rsp->textureState = RSP::TextureState();
             }
         }

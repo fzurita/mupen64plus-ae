@@ -446,27 +446,53 @@ namespace RT64 {
             hashSegment(i, dataSegments[i], dataSegmentIndex);
         }
 
-        if (textSegmentIndex < 0 || dataSegmentIndex < 0) {
-            fprintf(stderr, "Unable to find a matching GBI in the current database. This game is not supported in HLE.\n");
-            deduceGBIInformation(RDRAM, textAddress, dataAddress);
-            return nullptr;
-        }
-
-        // Search for the first intersection available between both segments.
-        const GBISegment &textSegment = textSegments[textSegmentIndex];
-        const GBISegment &dataSegment = dataSegments[dataSegmentIndex];
-        const GBIInstance *matchingInstance = nullptr;
-        for (const GBIInstance *textInstance : textSegment.instances) {
-            for (const GBIInstance *dataInstance : dataSegment.instances) {
-                if (textInstance == dataInstance) {
-                    matchingInstance = dataInstance;
-                    break;
+        // Some database entries (e.g. Factor 5 Rogue data segment) were hashed over
+        // raw big-endian bytes rather than N64 swap32 RDRAM word order. Retry against
+        // a 32-bit byte-swapped copy when the direct RDRAM hash does not match.
+        if (dataSegmentIndex < 0) {
+            constexpr uint32_t MaxSwappedDataBytes = 0x1000;
+            uint8_t swappedData[MaxSwappedDataBytes];
+            const uint32_t maxLen = std::min(dataSegments.back().hashLength, MaxSwappedDataBytes);
+            for (uint32_t i = 0; i < maxLen; i++) {
+                swappedData[i] = RDRAM[(dataAddress + i) ^ 3u];
+            }
+            XXH3_64bits_reset(&xxh3);
+            rdramCursor = swappedData;
+            rdramHashed = 0;
+            rdramHash = 0;
+            for (uint32_t i = 0; i < dataSegments.size(); i++) {
+                if (dataSegments[i].hashLength <= maxLen) {
+                    hashSegment(i, dataSegments[i], dataSegmentIndex);
                 }
             }
         }
 
+        const GBIInstance *matchingInstance = nullptr;
+        if (textSegmentIndex >= 0 && dataSegmentIndex >= 0) {
+            // Search for the first intersection available between both segments.
+            const GBISegment &textSegment = textSegments[textSegmentIndex];
+            const GBISegment &dataSegment = dataSegments[dataSegmentIndex];
+            for (const GBIInstance *textInstance : textSegment.instances) {
+                for (const GBIInstance *dataInstance : dataSegment.instances) {
+                    if (textInstance == dataInstance) {
+                        matchingInstance = dataInstance;
+                        break;
+                    }
+                }
+                if (matchingInstance != nullptr) {
+                    break;
+                }
+            }
+        }
+        else if (textSegmentIndex >= 0 && textSegments[textSegmentIndex].instances.size() == 1) {
+            // A 64-bit XXH3 hash over the 4KB+ microcode text segment uniquely identifies
+            // a single GBI even if a ROM revision's data segment differs.
+            matchingInstance = textSegments[textSegmentIndex].instances[0];
+        }
+
         if (matchingInstance == nullptr) {
-            fprintf(stderr, "Unable to find a GBI that is shared between the text and data segment. Is the GBI database configured incorrectly?\n");
+            fprintf(stderr, "Unable to find a matching GBI in the current database. This game is not supported in HLE.\n");
+            deduceGBIInformation(RDRAM, textAddress, dataAddress);
             return nullptr;
         }
 
