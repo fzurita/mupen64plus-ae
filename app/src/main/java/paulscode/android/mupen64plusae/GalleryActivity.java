@@ -798,6 +798,8 @@ public class GalleryActivity extends AppCompatActivity implements GameSidebarAct
 
     @Override
     protected void onDestroy() {
+        Log.i("GalleryActivity", "onDestroy");
+        destroyBannerAd();
         super.onDestroy();
         dismissWaitingForCoreDialog();
         mHandler.removeCallbacksAndMessages(null);
@@ -856,6 +858,10 @@ public class GalleryActivity extends AppCompatActivity implements GameSidebarAct
     {
         Log.i("GalleryActivity", "destroyBannerAd");
 
+        if (mGridView == null) {
+            return;
+        }
+
         GalleryItem.ViewHolder holder = (GalleryItem.ViewHolder) mGridView.findViewHolderForAdapterPosition(0);
 
         if (holder != null) {
@@ -870,14 +876,6 @@ public class GalleryActivity extends AppCompatActivity implements GameSidebarAct
                 mGridView.removeViewAt(0);
             }
         }
-    }
-
-    @Override
-    protected void onDestroy()
-    {
-        Log.i("GalleryActivity", "onDestroy");
-        destroyBannerAd();
-        super.onDestroy();
     }
 
     private void tagForRefreshNeeded()

@@ -946,7 +946,7 @@ public class CoreService extends Service implements CoreInterface.OnFpsChangedLi
                 mCoreInterface.setDdDiskPath(getApplicationContext(), mRomHeaderName, mGamePrefs.diskPath64Dd);
             }
 
-            boolean loadingSuccess;
+            boolean loadingSuccess = false;
             boolean coreStarted = false;
             boolean romOpened = false;
             boolean pluginsAttached = false;
