@@ -6,6 +6,10 @@
 
 #include <cassert>
 
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #include "../include/rt64_extended_gbi.h"
 #include "common/rt64_common.h"
 #include "common/rt64_math.h"
@@ -662,6 +666,11 @@ namespace RT64 {
             curLookAtIndex = 0;
         }
 
+        const uint32_t vtxCount = dstMax - dstIndex;
+        if (vtxCount == 0) {
+            return;
+        }
+
         auto &posFloats = workload.drawData.posFloats;
         auto &velFloats = workload.drawData.velFloats;
         auto &tcFloats = workload.drawData.tcFloats;
@@ -677,62 +686,199 @@ namespace RT64 {
         auto &posScreen = workload.drawData.posScreen;
         const auto &mvp = modelViewProjMatrix;
         const uint32_t globalIndex = workload.drawData.vertexCount();
-        for (uint32_t i = dstIndex; i < dstMax; i++) {
-            auto &v = vertices[i];
-            posFloats.emplace_back(v.x);
-            posFloats.emplace_back(v.y);
-            posFloats.emplace_back(v.z);
-            normColBytes.emplace_back(v.color.r);
-            normColBytes.emplace_back(v.color.g);
-            normColBytes.emplace_back(v.color.b);
-            normColBytes.emplace_back(v.color.a);
-            viewProjIndices.emplace_back(curViewProjIndex);
-            worldIndices.emplace_back(curTransformIndex);
-            fogIndices.emplace_back(curFogIndex);
-            lightIndices.emplace_back(curLightIndex);
-            lightCounts.emplace_back(curLightCount);
-            lookAtIndices.emplace_back(curLookAtIndex);
-            indices[i] = uint32_t(globalIndex) + (i - dstIndex);
+
+        // Bulk-resize output arrays once to eliminate per-vertex vector growth checks.
+        posFloats.resize((globalIndex + vtxCount) * 3);
+        normColBytes.resize((globalIndex + vtxCount) * 4);
+        viewProjIndices.resize(globalIndex + vtxCount, curViewProjIndex);
+        worldIndices.resize(globalIndex + vtxCount, curTransformIndex);
+        fogIndices.resize(globalIndex + vtxCount, curFogIndex);
+        lightIndices.resize(globalIndex + vtxCount, curLightIndex);
+        lightCounts.resize(globalIndex + vtxCount, curLightCount);
+        lookAtIndices.resize(globalIndex + vtxCount, curLookAtIndex);
+        if constexpr (addEmptyVelocity) {
+            velFloats.resize(velFloats.size() + vtxCount * 3, 0.0f);
+            tcVelFloats.resize(tcVelFloats.size() + vtxCount * 2, 0.0f);
+        }
+
+        float *posDst = posFloats.data() + globalIndex * 3;
+        uint8_t *colDst = normColBytes.data() + globalIndex * 4;
+        for (uint32_t k = 0; k < vtxCount; k++) {
+            const uint32_t i = dstIndex + k;
+            const auto &v = vertices[i];
+            posDst[k * 3 + 0] = static_cast<float>(v.x);
+            posDst[k * 3 + 1] = static_cast<float>(v.y);
+            posDst[k * 3 + 2] = static_cast<float>(v.z);
+            colDst[k * 4 + 0] = v.color.r;
+            colDst[k * 4 + 1] = v.color.g;
+            colDst[k * 4 + 2] = v.color.b;
+            colDst[k * 4 + 3] = v.color.a;
+            indices[i] = globalIndex + k;
             used[i] = false;
             screenModified[i] = false;
-
-            if constexpr (addEmptyVelocity) {
-                velFloats.emplace_back(0.0f);
-                velFloats.emplace_back(0.0f);
-                velFloats.emplace_back(0.0f);
-                tcVelFloats.emplace_back(0.0f);
-                tcVelFloats.emplace_back(0.0f);
-            }
         }
 
         readExtendedVertexSegment<3, vertexSize>(rdramAddress, dstIndex, dstMax, globalIndex, G_EX_VERTEX_POSITION, posFloats);
         readExtendedVertexSegment<3, vertexSize>(rdramAddress, dstIndex, dstMax, globalIndex, G_EX_VERTEX_VELOCITY, velFloats);
 
-        uint32_t floatIndex = globalIndex * 3;
-        for (uint32_t i = dstIndex; i < dstMax; i++) {
-            const hlslpp::float4 tfPos = hlslpp::mul(hlslpp::float4(posFloats[floatIndex + 0], posFloats[floatIndex + 1], posFloats[floatIndex + 2], 1.0f), mvp);
-            const interop::RSPViewport &viewport = viewportStack[viewportStackSize - 1];
-            posTransformed.emplace_back(tfPos);
-            posScreen.emplace_back((tfPos.xyz / hlslpp::float3(tfPos.w, -tfPos.w, tfPos.w)) * viewport.scale + viewport.translate);
-            floatIndex += 3;
+        posTransformed.resize(globalIndex + vtxCount);
+        posScreen.resize(globalIndex + vtxCount);
+        const interop::RSPViewport &viewport = viewportStack[viewportStackSize - 1];
+        const float *posSrc = posFloats.data() + globalIndex * 3;
+        hlslpp::float4 *tfDst = posTransformed.data() + globalIndex;
+        hlslpp::float3 *scrDst = posScreen.data() + globalIndex;
+
+#if defined(HLSLPP_SCALAR) && (defined(__ARM_NEON) || defined(__aarch64__))
+        const float32x4_t m0 = hlslpp::_hlslpp_scalar_neon_load(mvp.vec0);
+        const float32x4_t m1 = hlslpp::_hlslpp_scalar_neon_load(mvp.vec1);
+        const float32x4_t m2 = hlslpp::_hlslpp_scalar_neon_load(mvp.vec2);
+        const float32x4_t m3 = hlslpp::_hlslpp_scalar_neon_load(mvp.vec3);
+        const float vpScaleArr[4] = { viewport.scale.x, -viewport.scale.y, viewport.scale.z, 0.0f };
+        const float vpTransArr[4] = { viewport.translate.x, viewport.translate.y, viewport.translate.z, 0.0f };
+        const float32x4_t vpScaleNegY = vld1q_f32(vpScaleArr);
+        const float32x4_t vpTrans = vld1q_f32(vpTransArr);
+#   if defined(__aarch64__)
+        const float32x4_t ones = vdupq_n_f32(1.0f);
+#   endif
+
+        uint32_t k = 0;
+        for (; k + 4 <= vtxCount; k += 4) {
+            const float *p0 = posSrc + (k + 0) * 3;
+            const float *p1 = posSrc + (k + 1) * 3;
+            const float *p2 = posSrc + (k + 2) * 3;
+            const float *p3 = posSrc + (k + 3) * 3;
+
+            float32x4_t t0 = vmulq_n_f32(m0, p0[0]);
+            float32x4_t t1 = vmulq_n_f32(m0, p1[0]);
+            float32x4_t t2 = vmulq_n_f32(m0, p2[0]);
+            float32x4_t t3 = vmulq_n_f32(m0, p3[0]);
+
+#   if defined(__aarch64__)
+            t0 = vfmaq_n_f32(t0, m1, p0[1]);
+            t1 = vfmaq_n_f32(t1, m1, p1[1]);
+            t2 = vfmaq_n_f32(t2, m1, p2[1]);
+            t3 = vfmaq_n_f32(t3, m1, p3[1]);
+
+            t0 = vfmaq_n_f32(t0, m2, p0[2]);
+            t1 = vfmaq_n_f32(t1, m2, p1[2]);
+            t2 = vfmaq_n_f32(t2, m2, p2[2]);
+            t3 = vfmaq_n_f32(t3, m2, p3[2]);
+#   else
+            t0 = vmlaq_n_f32(t0, m1, p0[1]);
+            t1 = vmlaq_n_f32(t1, m1, p1[1]);
+            t2 = vmlaq_n_f32(t2, m1, p2[1]);
+            t3 = vmlaq_n_f32(t3, m1, p3[1]);
+
+            t0 = vmlaq_n_f32(t0, m2, p0[2]);
+            t1 = vmlaq_n_f32(t1, m2, p1[2]);
+            t2 = vmlaq_n_f32(t2, m2, p2[2]);
+            t3 = vmlaq_n_f32(t3, m2, p3[2]);
+#   endif
+
+            t0 = vaddq_f32(t0, m3);
+            t1 = vaddq_f32(t1, m3);
+            t2 = vaddq_f32(t2, m3);
+            t3 = vaddq_f32(t3, m3);
+
+            tfDst[k + 0] = hlslpp::float4(hlslpp::_hlslpp_scalar_neon_store(t0));
+            tfDst[k + 1] = hlslpp::float4(hlslpp::_hlslpp_scalar_neon_store(t1));
+            tfDst[k + 2] = hlslpp::float4(hlslpp::_hlslpp_scalar_neon_store(t2));
+            tfDst[k + 3] = hlslpp::float4(hlslpp::_hlslpp_scalar_neon_store(t3));
+
+#   if defined(__aarch64__)
+            const float32x4_t w01 = vzip2q_f32(t0, t1);
+            const float32x4_t w23 = vzip2q_f32(t2, t3);
+            const float32x4_t w0123 = vcombine_f32(vget_high_f32(w01), vget_high_f32(w23));
+            const float32x4_t invW = vdivq_f32(ones, w0123);
+
+            const float32x4_t s0 = vfmaq_laneq_f32(vpTrans, vmulq_f32(t0, vpScaleNegY), invW, 0);
+            const float32x4_t s1 = vfmaq_laneq_f32(vpTrans, vmulq_f32(t1, vpScaleNegY), invW, 1);
+            const float32x4_t s2 = vfmaq_laneq_f32(vpTrans, vmulq_f32(t2, vpScaleNegY), invW, 2);
+            const float32x4_t s3 = vfmaq_laneq_f32(vpTrans, vmulq_f32(t3, vpScaleNegY), invW, 3);
+#   else
+            const float invW0 = 1.0f / vgetq_lane_f32(t0, 3);
+            const float invW1 = 1.0f / vgetq_lane_f32(t1, 3);
+            const float invW2 = 1.0f / vgetq_lane_f32(t2, 3);
+            const float invW3 = 1.0f / vgetq_lane_f32(t3, 3);
+
+            const float32x4_t s0 = vmlaq_n_f32(vpTrans, vmulq_f32(t0, vpScaleNegY), invW0);
+            const float32x4_t s1 = vmlaq_n_f32(vpTrans, vmulq_f32(t1, vpScaleNegY), invW1);
+            const float32x4_t s2 = vmlaq_n_f32(vpTrans, vmulq_f32(t2, vpScaleNegY), invW2);
+            const float32x4_t s3 = vmlaq_n_f32(vpTrans, vmulq_f32(t3, vpScaleNegY), invW3);
+#   endif
+
+            scrDst[k + 0] = hlslpp::float3(hlslpp::_hlslpp_scalar_neon_store(vsetq_lane_f32(0.0f, s0, 3)));
+            scrDst[k + 1] = hlslpp::float3(hlslpp::_hlslpp_scalar_neon_store(vsetq_lane_f32(0.0f, s1, 3)));
+            scrDst[k + 2] = hlslpp::float3(hlslpp::_hlslpp_scalar_neon_store(vsetq_lane_f32(0.0f, s2, 3)));
+            scrDst[k + 3] = hlslpp::float3(hlslpp::_hlslpp_scalar_neon_store(vsetq_lane_f32(0.0f, s3, 3)));
         }
 
+        for (; k < vtxCount; k++) {
+            const float *p = posSrc + k * 3;
+            float32x4_t t = vmulq_n_f32(m0, p[0]);
+#   if defined(__aarch64__)
+            t = vfmaq_n_f32(t, m1, p[1]);
+            t = vfmaq_n_f32(t, m2, p[2]);
+            t = vaddq_f32(t, m3);
+            tfDst[k] = hlslpp::float4(hlslpp::_hlslpp_scalar_neon_store(t));
+            const float invW = 1.0f / vgetq_lane_f32(t, 3);
+            const float32x4_t s = vfmaq_n_f32(vpTrans, vmulq_f32(t, vpScaleNegY), invW);
+#   else
+            t = vmlaq_n_f32(t, m1, p[1]);
+            t = vmlaq_n_f32(t, m2, p[2]);
+            t = vaddq_f32(t, m3);
+            tfDst[k] = hlslpp::float4(hlslpp::_hlslpp_scalar_neon_store(t));
+            const float invW = 1.0f / vgetq_lane_f32(t, 3);
+            const float32x4_t s = vmlaq_n_f32(vpTrans, vmulq_f32(t, vpScaleNegY), invW);
+#   endif
+            scrDst[k] = hlslpp::float3(hlslpp::_hlslpp_scalar_neon_store(vsetq_lane_f32(0.0f, s, 3)));
+        }
+#else
+        for (uint32_t k = 0; k < vtxCount; k++) {
+            const float *p = posSrc + k * 3;
+            const hlslpp::float4 tfPos = hlslpp::mul(hlslpp::float4(p[0], p[1], p[2], 1.0f), mvp);
+            tfDst[k] = tfPos;
+            scrDst[k] = (tfPos.xyz / hlslpp::float3(tfPos.w, -tfPos.w, tfPos.w)) * viewport.scale + viewport.translate;
+        }
+#endif
+
+        tcFloats.resize((globalIndex + vtxCount) * 2);
+        float *tcDst = tcFloats.data() + globalIndex * 2;
         if (usesTextureGen) {
             const float TextureSc = static_cast<float>(textureState.sc);
             const float TextureTc = static_cast<float>(textureState.tc);
-            for (uint32_t i = dstIndex; i < dstMax; i++) {
-                tcFloats.emplace_back(TextureSc);
-                tcFloats.emplace_back(TextureTc);
+            for (uint32_t k = 0; k < vtxCount; k++) {
+                tcDst[k * 2 + 0] = TextureSc;
+                tcDst[k * 2 + 1] = TextureTc;
             }
         }
         else {
-            const int32_t TextureSc = (int32_t)(textureState.sc);
-            const int32_t TextureTc = (int32_t)(textureState.tc);
-            const double Divisor = 65536.0f * 32.0f;
-            for (uint32_t i = dstIndex; i < dstMax; i++) {
-                tcFloats.emplace_back((float)((double)((vertices[i].s) * TextureSc) / Divisor));
-                tcFloats.emplace_back((float)((double)((vertices[i].t) * TextureTc) / Divisor));
+            const int32_t TextureSc = static_cast<int32_t>(textureState.sc);
+            const int32_t TextureTc = static_cast<int32_t>(textureState.tc);
+            constexpr float InvDivisor = 1.0f / (65536.0f * 32.0f);
+#if defined(__ARM_NEON) || defined(__aarch64__)
+            const int32_t scaleArr[4] = { TextureSc, TextureTc, TextureSc, TextureTc };
+            const int32x4_t vScale = vld1q_s32(scaleArr);
+            uint32_t k = 0;
+            for (; k + 2 <= vtxCount; k += 2) {
+                const auto &v0 = vertices[dstIndex + k];
+                const auto &v1 = vertices[dstIndex + k + 1];
+                const int32_t stArr[4] = { v0.s, v0.t, v1.s, v1.t };
+                const int32x4_t prod = vmulq_s32(vld1q_s32(stArr), vScale);
+                vst1q_f32(&tcDst[k * 2], vcvtq_n_f32_s32(prod, 21));
             }
+            if (k < vtxCount) {
+                const auto &v = vertices[dstIndex + k];
+                tcDst[k * 2 + 0] = static_cast<float>(v.s * TextureSc) * InvDivisor;
+                tcDst[k * 2 + 1] = static_cast<float>(v.t * TextureTc) * InvDivisor;
+            }
+#else
+            for (uint32_t k = 0; k < vtxCount; k++) {
+                const auto &v = vertices[dstIndex + k];
+                tcDst[k * 2 + 0] = static_cast<float>(v.s * TextureSc) * InvDivisor;
+                tcDst[k * 2 + 1] = static_cast<float>(v.t * TextureTc) * InvDivisor;
+            }
+#endif
         }
     }
 

@@ -8,6 +8,10 @@
 #include <cmath>
 #include <memory>
 
+#if defined(HLSLPP_SCALAR) && (defined(__ARM_NEON) || defined(__aarch64__))
+#include <arm_neon.h>
+#endif
+
 namespace RT64 {
     float sqr(float x) {
         return x * x;
@@ -158,12 +162,25 @@ namespace RT64 {
     }
 
     float matrixDifference(const hlslpp::float4x4 &a, const hlslpp::float4x4 &b) {
+#if defined(HLSLPP_SCALAR) && (defined(__ARM_NEON) || defined(__aarch64__))
+        float32x4_t sum = vabdq_f32(hlslpp::_hlslpp_scalar_neon_load(a.vec0), hlslpp::_hlslpp_scalar_neon_load(b.vec0));
+        sum = vaddq_f32(sum, vabdq_f32(hlslpp::_hlslpp_scalar_neon_load(a.vec1), hlslpp::_hlslpp_scalar_neon_load(b.vec1)));
+        sum = vaddq_f32(sum, vabdq_f32(hlslpp::_hlslpp_scalar_neon_load(a.vec2), hlslpp::_hlslpp_scalar_neon_load(b.vec2)));
+        sum = vaddq_f32(sum, vabdq_f32(hlslpp::_hlslpp_scalar_neon_load(a.vec3), hlslpp::_hlslpp_scalar_neon_load(b.vec3)));
+#   if defined(__aarch64__)
+        return vaddvq_f32(sum);
+#   else
+        const float32x2_t pair = vadd_f32(vget_low_f32(sum), vget_high_f32(sum));
+        return vget_lane_f32(vpadd_f32(pair, pair), 0);
+#   endif
+#else
         float difference = 0.0f;
         for (int i = 0; i < 4; i++) {
             difference += hlslpp::dot(hlslpp::abs(a[i] - b[i]), 1.0f);
         }
 
         return difference;
+#endif
     }
 
     bool isMatrixAffine(const hlslpp::float4x4 &m) {
@@ -179,6 +196,33 @@ namespace RT64 {
     }
 
     hlslpp::float4x4 lerpMatrix(const hlslpp::float4x4 &a, const hlslpp::float4x4 &b, float t) {
+#if defined(HLSLPP_SCALAR) && (defined(__ARM_NEON) || defined(__aarch64__))
+        const float32x4_t a0 = hlslpp::_hlslpp_scalar_neon_load(a.vec0);
+        const float32x4_t a1 = hlslpp::_hlslpp_scalar_neon_load(a.vec1);
+        const float32x4_t a2 = hlslpp::_hlslpp_scalar_neon_load(a.vec2);
+        const float32x4_t a3 = hlslpp::_hlslpp_scalar_neon_load(a.vec3);
+        const float32x4_t b0 = hlslpp::_hlslpp_scalar_neon_load(b.vec0);
+        const float32x4_t b1 = hlslpp::_hlslpp_scalar_neon_load(b.vec1);
+        const float32x4_t b2 = hlslpp::_hlslpp_scalar_neon_load(b.vec2);
+        const float32x4_t b3 = hlslpp::_hlslpp_scalar_neon_load(b.vec3);
+#   if defined(__aarch64__)
+        const float32x4_t r0 = vfmaq_n_f32(a0, vsubq_f32(b0, a0), t);
+        const float32x4_t r1 = vfmaq_n_f32(a1, vsubq_f32(b1, a1), t);
+        const float32x4_t r2 = vfmaq_n_f32(a2, vsubq_f32(b2, a2), t);
+        const float32x4_t r3 = vfmaq_n_f32(a3, vsubq_f32(b3, a3), t);
+#   else
+        const float32x4_t r0 = vmlaq_n_f32(a0, vsubq_f32(b0, a0), t);
+        const float32x4_t r1 = vmlaq_n_f32(a1, vsubq_f32(b1, a1), t);
+        const float32x4_t r2 = vmlaq_n_f32(a2, vsubq_f32(b2, a2), t);
+        const float32x4_t r3 = vmlaq_n_f32(a3, vsubq_f32(b3, a3), t);
+#   endif
+        return hlslpp::float4x4(
+            hlslpp::_hlslpp_scalar_neon_store(r0),
+            hlslpp::_hlslpp_scalar_neon_store(r1),
+            hlslpp::_hlslpp_scalar_neon_store(r2),
+            hlslpp::_hlslpp_scalar_neon_store(r3)
+        );
+#else
         // Copy b into the result.
         hlslpp::float4x4 c = b;
 
@@ -188,9 +232,33 @@ namespace RT64 {
         }
 
         return c;
+#endif
     }
 
     hlslpp::float4x4 lerpMatrix3x3(const hlslpp::float4x4 &a, const hlslpp::float4x4 &b, float t) {
+#if defined(HLSLPP_SCALAR) && (defined(__ARM_NEON) || defined(__aarch64__))
+        const float32x4_t a0 = hlslpp::_hlslpp_scalar_neon_load(a.vec0);
+        const float32x4_t a1 = hlslpp::_hlslpp_scalar_neon_load(a.vec1);
+        const float32x4_t a2 = hlslpp::_hlslpp_scalar_neon_load(a.vec2);
+        const float32x4_t b0 = hlslpp::_hlslpp_scalar_neon_load(b.vec0);
+        const float32x4_t b1 = hlslpp::_hlslpp_scalar_neon_load(b.vec1);
+        const float32x4_t b2 = hlslpp::_hlslpp_scalar_neon_load(b.vec2);
+#   if defined(__aarch64__)
+        const float32x4_t r0 = vsetq_lane_f32(b.vec0.w, vfmaq_n_f32(a0, vsubq_f32(b0, a0), t), 3);
+        const float32x4_t r1 = vsetq_lane_f32(b.vec1.w, vfmaq_n_f32(a1, vsubq_f32(b1, a1), t), 3);
+        const float32x4_t r2 = vsetq_lane_f32(b.vec2.w, vfmaq_n_f32(a2, vsubq_f32(b2, a2), t), 3);
+#   else
+        const float32x4_t r0 = vsetq_lane_f32(b.vec0.w, vmlaq_n_f32(a0, vsubq_f32(b0, a0), t), 3);
+        const float32x4_t r1 = vsetq_lane_f32(b.vec1.w, vmlaq_n_f32(a1, vsubq_f32(b1, a1), t), 3);
+        const float32x4_t r2 = vsetq_lane_f32(b.vec2.w, vmlaq_n_f32(a2, vsubq_f32(b2, a2), t), 3);
+#   endif
+        return hlslpp::float4x4(
+            hlslpp::_hlslpp_scalar_neon_store(r0),
+            hlslpp::_hlslpp_scalar_neon_store(r1),
+            hlslpp::_hlslpp_scalar_neon_store(r2),
+            b.vec3
+        );
+#else
         // Copy b into the result.
         hlslpp::float4x4 c = b;
         
@@ -200,6 +268,7 @@ namespace RT64 {
         }
 
         return c;
+#endif
     }
 
     hlslpp::float4x4 lerpMatrixComponents(const hlslpp::float4x4 &a, const hlslpp::float4x4 &b, bool linear, bool angular, bool perspective, float t) {

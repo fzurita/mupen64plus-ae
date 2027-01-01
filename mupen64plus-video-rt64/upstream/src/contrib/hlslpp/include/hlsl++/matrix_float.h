@@ -4,6 +4,11 @@
 
 #include "hlsl++/matrix_float_type.h"
 
+#if defined(HLSLPP_SCALAR) && (defined(__ARM_NEON) || defined(__aarch64__))
+#include <arm_neon.h>
+#include <string.h>
+#endif
+
 //--------------//
 // Float Matrix //
 //--------------//
@@ -13,6 +18,75 @@ hlslpp_module_export namespace hlslpp
 	//-----------------
 	// Matrix functions
 	//-----------------
+
+#if defined(HLSLPP_SCALAR) && (defined(__ARM_NEON) || defined(__aarch64__))
+	hlslpp_inline float32x4_t _hlslpp_scalar_neon_load(const n128& v)
+	{
+		float32x4_t r;
+		memcpy(&r, &v, sizeof(r));
+		return r;
+	}
+
+	hlslpp_inline n128 _hlslpp_scalar_neon_store(float32x4_t v)
+	{
+		n128 r;
+		memcpy(&r, &v, sizeof(r));
+		return r;
+	}
+
+	hlslpp_inline float32x4_t _hlslpp_scalar_neon_mul_row_4x4(float32x4_t row, float32x4_t b0, float32x4_t b1, float32x4_t b2, float32x4_t b3)
+	{
+#	if defined(__aarch64__)
+		float32x4_t acc = vmulq_laneq_f32(b0, row, 0);
+		acc = vfmaq_laneq_f32(acc, b1, row, 1);
+		acc = vfmaq_laneq_f32(acc, b2, row, 2);
+		acc = vfmaq_laneq_f32(acc, b3, row, 3);
+		return acc;
+#	else
+		const float32x2_t lo = vget_low_f32(row);
+		const float32x2_t hi = vget_high_f32(row);
+		float32x4_t acc = vmulq_lane_f32(b0, lo, 0);
+		acc = vmlaq_lane_f32(acc, b1, lo, 1);
+		acc = vmlaq_lane_f32(acc, b2, hi, 0);
+		acc = vmlaq_lane_f32(acc, b3, hi, 1);
+		return acc;
+#	endif
+	}
+
+#	if defined(__aarch64__)
+	// 2x2 block helpers for NEON 4x4 matrix inversion (row-major [m00, m01, m10, m11]).
+	hlslpp_inline float32x4_t _hlslpp_neon_mat2_mul(float32x4_t u, float32x4_t v)
+	{
+		const float32x4_t u0022 = vtrn1q_f32(u, u);
+		const float32x4_t u1133 = vtrn2q_f32(u, u);
+		const float32x4_t v0101 = vcombine_f32(vget_low_f32(v), vget_low_f32(v));
+		const float32x4_t v2323 = vcombine_f32(vget_high_f32(v), vget_high_f32(v));
+		return vfmaq_f32(vmulq_f32(u0022, v0101), u1133, v2323);
+	}
+
+	// adj(u) * v
+	hlslpp_inline float32x4_t _hlslpp_neon_mat2_adj_mul(float32x4_t u, float32x4_t v)
+	{
+		const float32x4_t u0022 = vtrn1q_f32(u, u);
+		const float32x4_t u1133 = vtrn2q_f32(u, u);
+		const float32x4_t u3300 = vcombine_f32(vget_high_f32(u1133), vget_low_f32(u0022));
+		const float32x4_t u1122 = vcombine_f32(vget_low_f32(u1133), vget_high_f32(u0022));
+		const float32x4_t v2301 = vextq_f32(v, v, 2);
+		return vfmsq_f32(vmulq_f32(u3300, v), u1122, v2301);
+	}
+
+	// u * adj(v)
+	hlslpp_inline float32x4_t _hlslpp_neon_mat2_mul_adj(float32x4_t u, float32x4_t v)
+	{
+		const float32x4_t v3012 = vextq_f32(v, v, 3);
+		const float32x4_t v3030 = vcombine_f32(vget_low_f32(v3012), vget_low_f32(v3012));
+		const float32x4_t v1212 = vcombine_f32(vget_high_f32(v3012), vget_high_f32(v3012));
+		const float32x4_t v2121 = vrev64q_f32(v1212);
+		const float32x4_t u1032 = vrev64q_f32(u);
+		return vfmsq_f32(vmulq_f32(u, v3030), u1032, v2121);
+	}
+#	endif
+#endif
 
 	hlslpp_inline n128 _hlslpp_transpose_2x2_ps(n128 m)
 	{
@@ -99,6 +173,51 @@ hlslpp_module_export namespace hlslpp
 	// https://gist.github.com/runestubbe/466ffdde670e6a697affe4a899bcf3a3
 	inline void _hlslpp_inv_4x4_ps(const n128& vec0, const n128& vec1, const n128& vec2, const n128& vec3, n128& o_vec0, n128& o_vec1, n128& o_vec2, n128& o_vec3)
 	{
+#if defined(HLSLPP_SCALAR) && defined(__aarch64__)
+		// 2x2 blockwise adjugate / Schur-complement Cramer's rule in NEON.
+		const float32x4_t r0 = _hlslpp_scalar_neon_load(vec0);
+		const float32x4_t r1 = _hlslpp_scalar_neon_load(vec1);
+		const float32x4_t r2 = _hlslpp_scalar_neon_load(vec2);
+		const float32x4_t r3 = _hlslpp_scalar_neon_load(vec3);
+
+		const float32x4_t A = vcombine_f32(vget_low_f32(r0), vget_low_f32(r1));
+		const float32x4_t B = vcombine_f32(vget_high_f32(r0), vget_high_f32(r1));
+		const float32x4_t C = vcombine_f32(vget_low_f32(r2), vget_low_f32(r3));
+		const float32x4_t D = vcombine_f32(vget_high_f32(r2), vget_high_f32(r3));
+
+		// detSub = [det(A), det(B), det(C), det(D)]
+		const float32x4_t detSub = vfmsq_f32(
+			vmulq_f32(vuzp1q_f32(r0, r2), vuzp2q_f32(r1, r3)),
+			vuzp2q_f32(r0, r2), vuzp1q_f32(r1, r3)
+		);
+
+		const float32x4_t AB = _hlslpp_neon_mat2_adj_mul(A, B);
+		const float32x4_t DC = _hlslpp_neon_mat2_adj_mul(D, C);
+
+		const float32x4_t X = vsubq_f32(vmulq_laneq_f32(A, detSub, 3), _hlslpp_neon_mat2_mul(B, DC));
+		const float32x4_t W = vsubq_f32(vmulq_laneq_f32(D, detSub, 0), _hlslpp_neon_mat2_mul(C, AB));
+		const float32x4_t Y = vsubq_f32(vmulq_laneq_f32(C, detSub, 1), _hlslpp_neon_mat2_mul_adj(D, AB));
+		const float32x4_t Z = vsubq_f32(vmulq_laneq_f32(B, detSub, 2), _hlslpp_neon_mat2_mul_adj(A, DC));
+
+		const float32x4_t dcT = vcombine_f32(vget_low_f32(vuzp1q_f32(DC, DC)), vget_low_f32(vuzp2q_f32(DC, DC)));
+		const float tr = vaddvq_f32(vmulq_f32(AB, dcT));
+		const float detM = vgetq_lane_f32(detSub, 0) * vgetq_lane_f32(detSub, 3)
+		                 + vgetq_lane_f32(detSub, 1) * vgetq_lane_f32(detSub, 2) - tr;
+
+		const float invDet = 1.0f / detM;
+		const float rDetArr[4] = { invDet, -invDet, -invDet, invDet };
+		const float32x4_t rDet = vld1q_f32(rDetArr);
+
+		const float32x4_t Xs = vmulq_f32(X, rDet);
+		const float32x4_t Ys = vmulq_f32(Y, rDet);
+		const float32x4_t Zs = vmulq_f32(Z, rDet);
+		const float32x4_t Ws = vmulq_f32(W, rDet);
+
+		o_vec0 = _hlslpp_scalar_neon_store(vrev64q_f32(vuzp2q_f32(Xs, Ys)));
+		o_vec1 = _hlslpp_scalar_neon_store(vrev64q_f32(vuzp1q_f32(Xs, Ys)));
+		o_vec2 = _hlslpp_scalar_neon_store(vrev64q_f32(vuzp2q_f32(Zs, Ws)));
+		o_vec3 = _hlslpp_scalar_neon_store(vrev64q_f32(vuzp1q_f32(Zs, Ws)));
+#else
 		n128 r0y_r1y_r0x_r1x = _hlslpp_movelh_ps(vec1, vec0);
 		n128 r0z_r1z_r0w_r1w = _hlslpp_movelh_ps(vec2, vec3);
 		n128 r2y_r3y_r2x_r3x = _hlslpp_movehl_ps(vec0, vec1);
@@ -146,6 +265,7 @@ hlslpp_module_export namespace hlslpp
 
 		n128 minors3 = _hlslpp_add_ps(_hlslpp_sub_ps(_hlslpp_mul_ps(r1_wzyx, inner02), _hlslpp_mul_ps(r0_wzyx, inner12)), _hlslpp_mul_ps(r2_wzyx, inner01));
 		o_vec3 = _hlslpp_mul_ps(minors3, rcp_denom_ppnn);
+#endif
 	}
 
 	// Puts trace in first element
@@ -548,6 +668,17 @@ hlslpp_module_export namespace hlslpp
 		n256 mul0 = _hlslpp256_mul_ps(m2.vec0, _hlslpp256_perm_xxxx_bbbb_ps(m1_m1));
 		n256 mul1 = _hlslpp256_madd_ps(m2.vec1, _hlslpp256_perm_zzzz_dddd_ps(m1_m1), mul0);
 		return float1x4(_hlslpp_add_ps(_hlslpp256_low_ps(mul1), _hlslpp256_high_ps(mul1)));
+
+#elif defined(HLSLPP_SCALAR) && (defined(__ARM_NEON) || defined(__aarch64__))
+
+		const float32x4_t res = _hlslpp_scalar_neon_mul_row_4x4(
+			_hlslpp_scalar_neon_load(m1.vec),
+			_hlslpp_scalar_neon_load(m2.vec0),
+			_hlslpp_scalar_neon_load(m2.vec1),
+			_hlslpp_scalar_neon_load(m2.vec2),
+			_hlslpp_scalar_neon_load(m2.vec3)
+		);
+		return float1x4(_hlslpp_scalar_neon_store(res));
 
 #else
 
@@ -1033,6 +1164,25 @@ hlslpp_module_export namespace hlslpp
 		n256 row34  = _hlslpp256_madd_ps(m2_vec1_high_low, _hlslpp256_perm_wwww_cccc_ps(m1.vec1), mad2zc);
 
 		return float4x4(row12, row34);
+
+#elif defined(HLSLPP_SCALAR) && (defined(__ARM_NEON) || defined(__aarch64__))
+
+		const float32x4_t b0 = _hlslpp_scalar_neon_load(m2.vec0);
+		const float32x4_t b1 = _hlslpp_scalar_neon_load(m2.vec1);
+		const float32x4_t b2 = _hlslpp_scalar_neon_load(m2.vec2);
+		const float32x4_t b3 = _hlslpp_scalar_neon_load(m2.vec3);
+
+		const float32x4_t r0 = _hlslpp_scalar_neon_mul_row_4x4(_hlslpp_scalar_neon_load(m1.vec0), b0, b1, b2, b3);
+		const float32x4_t r1 = _hlslpp_scalar_neon_mul_row_4x4(_hlslpp_scalar_neon_load(m1.vec1), b0, b1, b2, b3);
+		const float32x4_t r2 = _hlslpp_scalar_neon_mul_row_4x4(_hlslpp_scalar_neon_load(m1.vec2), b0, b1, b2, b3);
+		const float32x4_t r3 = _hlslpp_scalar_neon_mul_row_4x4(_hlslpp_scalar_neon_load(m1.vec3), b0, b1, b2, b3);
+
+		return float4x4(
+			_hlslpp_scalar_neon_store(r0),
+			_hlslpp_scalar_neon_store(r1),
+			_hlslpp_scalar_neon_store(r2),
+			_hlslpp_scalar_neon_store(r3)
+		);
 
 #else
 
@@ -1619,6 +1769,39 @@ hlslpp_module_export namespace hlslpp
 		n256 row2     = _hlslpp256_blend_ps(perm2_1, perm2_2, 0x5A); // 0b01011010
 
 		return float4x4(row1, row2);
+
+#elif defined(HLSLPP_SCALAR) && (defined(__ARM_NEON) || defined(__aarch64__))
+
+		const float32x4_t r0 = _hlslpp_scalar_neon_load(m.vec0);
+		const float32x4_t r1 = _hlslpp_scalar_neon_load(m.vec1);
+		const float32x4_t r2 = _hlslpp_scalar_neon_load(m.vec2);
+		const float32x4_t r3 = _hlslpp_scalar_neon_load(m.vec3);
+
+#	if defined(__aarch64__)
+		const float32x4_t t0 = vtrn1q_f32(r0, r1);
+		const float32x4_t t1 = vtrn2q_f32(r0, r1);
+		const float32x4_t t2 = vtrn1q_f32(r2, r3);
+		const float32x4_t t3 = vtrn2q_f32(r2, r3);
+#	else
+		const float32x4x2_t tr01 = vtrnq_f32(r0, r1);
+		const float32x4x2_t tr23 = vtrnq_f32(r2, r3);
+		const float32x4_t t0 = tr01.val[0];
+		const float32x4_t t1 = tr01.val[1];
+		const float32x4_t t2 = tr23.val[0];
+		const float32x4_t t3 = tr23.val[1];
+#	endif
+
+		const float32x4_t o0 = vcombine_f32(vget_low_f32(t0), vget_low_f32(t2));
+		const float32x4_t o1 = vcombine_f32(vget_low_f32(t1), vget_low_f32(t3));
+		const float32x4_t o2 = vcombine_f32(vget_high_f32(t0), vget_high_f32(t2));
+		const float32x4_t o3 = vcombine_f32(vget_high_f32(t1), vget_high_f32(t3));
+
+		return float4x4(
+			_hlslpp_scalar_neon_store(o0),
+			_hlslpp_scalar_neon_store(o1),
+			_hlslpp_scalar_neon_store(o2),
+			_hlslpp_scalar_neon_store(o3)
+		);
 
 #else
 

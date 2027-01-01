@@ -7,6 +7,10 @@
 #include <cassert>
 #include <cmath>
 
+#if defined(HLSLPP_SCALAR) && (defined(__ARM_NEON) || defined(__aarch64__))
+#include <arm_neon.h>
+#endif
+
 namespace RT64 {
     FILE *GlobalLogFile = nullptr;
     std::string GlobalLastError = "";
@@ -128,12 +132,44 @@ namespace RT64 {
     }
 
     hlslpp::float4x4 FixedMatrix::toMatrix4x4() const {
+#if defined(HLSLPP_SCALAR) && (defined(__ARM_NEON) || defined(__aarch64__))
+        // N64 RDRAM is stored in 32-bit swapped words, so adjacent 16-bit elements
+        // within each 32-bit word are swapped (j ^ 1). Reverse 16-bit pairs within
+        // each 32-bit lane, zip [frac, integer] into little-endian s16.16 lanes,
+        // and convert directly to float with a fixed-point shift of 16 bits.
+        const uint16x8_t int01 = vrev32q_u16(vreinterpretq_u16_s16(vld1q_s16(&integer[0][0])));
+        const uint16x8_t int23 = vrev32q_u16(vreinterpretq_u16_s16(vld1q_s16(&integer[2][0])));
+        const uint16x8_t frc01 = vrev32q_u16(vld1q_u16(&frac[0][0]));
+        const uint16x8_t frc23 = vrev32q_u16(vld1q_u16(&frac[2][0]));
+
+#   if defined(__aarch64__)
+        const float32x4_t r0 = vcvtq_n_f32_s32(vreinterpretq_s32_u16(vzip1q_u16(frc01, int01)), 16);
+        const float32x4_t r1 = vcvtq_n_f32_s32(vreinterpretq_s32_u16(vzip2q_u16(frc01, int01)), 16);
+        const float32x4_t r2 = vcvtq_n_f32_s32(vreinterpretq_s32_u16(vzip1q_u16(frc23, int23)), 16);
+        const float32x4_t r3 = vcvtq_n_f32_s32(vreinterpretq_s32_u16(vzip2q_u16(frc23, int23)), 16);
+#   else
+        const uint16x8x2_t z01 = vzipq_u16(frc01, int01);
+        const uint16x8x2_t z23 = vzipq_u16(frc23, int23);
+        const float32x4_t r0 = vcvtq_n_f32_s32(vreinterpretq_s32_u16(z01.val[0]), 16);
+        const float32x4_t r1 = vcvtq_n_f32_s32(vreinterpretq_s32_u16(z01.val[1]), 16);
+        const float32x4_t r2 = vcvtq_n_f32_s32(vreinterpretq_s32_u16(z23.val[0]), 16);
+        const float32x4_t r3 = vcvtq_n_f32_s32(vreinterpretq_s32_u16(z23.val[1]), 16);
+#   endif
+
+        return hlslpp::float4x4(
+            hlslpp::_hlslpp_scalar_neon_store(r0),
+            hlslpp::_hlslpp_scalar_neon_store(r1),
+            hlslpp::_hlslpp_scalar_neon_store(r2),
+            hlslpp::_hlslpp_scalar_neon_store(r3)
+        );
+#else
         return hlslpp::float4x4(
             toFloat(0, 0), toFloat(0, 1), toFloat(0, 2), toFloat(0, 3),
             toFloat(1, 0), toFloat(1, 1), toFloat(1, 2), toFloat(1, 3),
             toFloat(2, 0), toFloat(2, 1), toFloat(2, 2), toFloat(2, 3),
             toFloat(3, 0), toFloat(3, 1), toFloat(3, 2), toFloat(3, 3)
         );
+#endif
     }
 
     float FixedMatrix::fixedToFloat(int16_t integerValue, uint16_t fracValue) {
