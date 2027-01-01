@@ -135,6 +135,7 @@ namespace RT64 {
         bool configurationSaveQueued = false;
         uint64_t workloadId = 0;
         uint64_t lastPresentedWorkloadId = 0;
+        std::vector<uint32_t> unpresentedColorFbAddresses;
         uint64_t presentId = 0;
         uint32_t ditherRandomSeed = 0;
         uint32_t renderFlagSampleCount = 0;

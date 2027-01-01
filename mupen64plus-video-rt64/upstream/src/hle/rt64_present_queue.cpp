@@ -33,6 +33,7 @@ namespace RT64 {
         writeCursor = 0;
         barrierCursor = 0;
         presentId = 0;
+        lastPresentedWorkloadId = 0;
     }
 
     void PresentQueue::advanceToNextPresent() {
@@ -212,9 +213,11 @@ namespace RT64 {
             
             if ((presentFb != nullptr) && (viFb != nullptr)) {
                 bool viFbHasWriteChanges = false;
+                thread_local std::vector<uint32_t> colorAddresses;
                 {
                     std::scoped_lock<std::mutex> managerLock(ext.sharedResources->managerMutex);
                     viFbHasWriteChanges = (ext.sharedResources->writeChangesAddressSet.find(viFb->addressStart) != ext.sharedResources->writeChangesAddressSet.end());
+                    colorAddresses = ext.sharedResources->colorImageAddressVector;
                 }
                 if (!viFbHasWriteChanges) {
                     for (const FramebufferOperation &op : present.fbOperations) {
@@ -225,7 +228,7 @@ namespace RT64 {
                     }
                 }
 
-                for (uint32_t colorAddress : ext.sharedResources->colorImageAddressVector) {
+                for (uint32_t colorAddress : colorAddresses) {
                     Framebuffer *colorFb = fbManager.find(colorAddress);
                     if (colorFb == nullptr) {
                         continue;
@@ -234,11 +237,15 @@ namespace RT64 {
                     // Always default to interpolation being disabled for all modified framebuffers.
                     colorFb->interpolationEnabled = false;
                     
-                    // When the skip buffering option is on, we check the video history to find if any of the framebuffers that
-                    // were drawn in this frame have been previously used for presentation. This is ignored when the debugger
-                    // has forced viewing a particular framebuffer, or when the VI framebuffer itself just received CPU
-                    // WriteChanges (e.g. Dr. Mario 64 falling pills composited onto the front buffer while RDP draws the back buffer).
-                    if (!present.debuggerFramebuffer.view && !viFbHasWriteChanges && (presentationMode == EnhancementConfiguration::Presentation::Mode::SkipBuffering)) {
+                    // When the skip buffering option is on and frame interpolation is active (targetRate > 0),
+                    // check the video history to find if any of the framebuffers drawn in this workload have
+                    // been previously used for presentation. At original refresh rate (targetRate == 0),
+                    // present viFb directly (Console order) so games whose VI_ORIGIN flip cadence fluctuates
+                    // (e.g. 3-VI / 1-VI slips on triple-buffered games) never skip or duplicate frames.
+                    // Also ignored when the debugger forces a framebuffer or when viFb just received CPU
+                    // WriteChanges (e.g. Dr. Mario 64 falling pills composited onto the front buffer).
+                    const bool allowSkipBuffering = (targetRate > 0) && (present.workloadId != lastPresentedWorkloadId);
+                    if (!present.debuggerFramebuffer.view && !viFbHasWriteChanges && allowSkipBuffering && (presentationMode == EnhancementConfiguration::Presentation::Mode::SkipBuffering)) {
                         for (size_t h = 0; h < viHistory.history.size(); h++) {
                             const VIHistory::Present &entry = viHistory.history[h];
                             if ((colorFb->addressStart == entry.vi.fbAddress()) && (colorFb->width == entry.fbWidth) && (colorFb->siz == entry.vi.fbSiz()) && entry.vi.compatibleWith(present.screenVI)) {
@@ -252,7 +259,7 @@ namespace RT64 {
                     // that the workload modified. We run a basic check to see if that holds true to indicate it was presented
                     // so interpolation is possible.
                     if (colorFb == presentFb) {
-                        presentFb->interpolationEnabled = true;
+                        presentFb->interpolationEnabled = (targetRate > 0) && (present.workloadId != lastPresentedWorkloadId);
                         break;
                     }
                 }
@@ -696,6 +703,8 @@ namespace RT64 {
                 break;
             }
         }
+
+        lastPresentedWorkloadId = present.workloadId;
     }
 
     // [IJIM offline] Copy the completed swap chain texture (B8G8R8A8_UNORM,

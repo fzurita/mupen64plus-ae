@@ -101,6 +101,7 @@ namespace RT64 {
         lastScreenHash = 0;
         lastScreenFactorCounter = 0;
         lastWorkloadIndex = 0;
+        unpresentedColorFbAddresses.clear();
         addLightsOnFlush = false;
         activeSpriteCommand.replacementHash = 0;
 
@@ -2543,6 +2544,20 @@ namespace RT64 {
             }
         }
         
+        // Track color framebuffers written by this workload so updateScreen()
+        // can detect single-buffered / fixed-origin VI updates directly into
+        // the currently displayed front buffer without triggering premature
+        // mid-frame presents for double-/triple-buffered back-buffer draws.
+        for (uint32_t f = 0; f < workload.fbPairCount; f++) {
+            const FramebufferPair &fbPair = workload.fbPairs[f];
+            if (!fbPair.drawColorRect.isEmpty() && !fbPair.fastPaths.clearDepthOnly) {
+                const uint32_t colorAddr = fbPair.colorImage.address;
+                if (std::find(unpresentedColorFbAddresses.begin(), unpresentedColorFbAddresses.end(), colorAddr) == unpresentedColorFbAddresses.end()) {
+                    unpresentedColorFbAddresses.push_back(colorAddr);
+                }
+            }
+        }
+
         // Advance the workload queue at the end of a full synchronization.
         advanceWorkload(workload, false);
         ext.workloadQueue->advanceToNextWorkload();
@@ -2733,15 +2748,20 @@ namespace RT64 {
         }
         
         // We only push a new present event to the timeline when it's necessary.
-        // Also present when a new DL workload rendered (covers single-buffered
-        // / fixed-origin VI modes when RDRAM writeback is skipped) or in
-        // offline capture mode so waitOfflineCapture never starves.
-        const bool workloadChanged = (workloadId != lastPresentedWorkloadId);
+        // Also present when a new DL workload rendered directly into the currently
+        // displayed VI framebuffer (covers single-buffered / fixed-origin VI modes
+        // when RDRAM writeback is skipped) without spuriously presenting on mid-frame
+        // VIs when a double-/triple-buffered game finishes a back-buffer workload.
+        const bool workloadWroteScreenFb = viVisible && (workloadId != lastPresentedWorkloadId) &&
+            std::any_of(unpresentedColorFbAddresses.begin(), unpresentedColorFbAddresses.end(),
+                [screenFbAddress, origin = newVI.origin](uint32_t addr) {
+                    return (addr == screenFbAddress) || (addr == origin);
+                });
         const bool offlineCaptureReq = (ext.sharedQueueResources != nullptr) &&
             ext.sharedQueueResources->offlineMode &&
             ext.sharedQueueResources->offlineCapturePending;
 #if RT64_ENABLE_INSPECTOR
-        const bool presentForInspector = (!fromEarlyPresent && !workloadChanged &&
+        const bool presentForInspector = (!fromEarlyPresent && !workloadWroteScreenFb &&
             ext.userConfig->developerMode && (ext.presentQueue->inspector != nullptr));
         if (presentForInspector) {
             inspect();
@@ -2749,11 +2769,12 @@ namespace RT64 {
 #else
         const bool presentForInspector = false;
 #endif
-        if (fromEarlyPresent || viDifferent || fbChangesMade || screenChangesMade || workloadChanged || offlineCaptureReq || presentForInspector) {
+        if (fromEarlyPresent || viDifferent || fbChangesMade || screenChangesMade || workloadWroteScreenFb || offlineCaptureReq || presentForInspector) {
             if (offlineCaptureReq) {
                 ext.sharedQueueResources->offlineCapturePending = false;
             }
             lastPresentedWorkloadId = workloadId;
+            unpresentedColorFbAddresses.clear();
             // Push a new renderer event to the timeline for presenting this VI.
             present.screenVI = newVI;
             present.offlineCapture = offlineCaptureReq;
@@ -2761,8 +2782,9 @@ namespace RT64 {
             ext.presentQueue->advanceToNextPresent();
 
             // This presentation originates from screen changes being made manually by the CPU
-            // or the game somehow not doing some form of buffering (instant input romhacks).
-            if (!fromEarlyPresent && !viDifferent && !fbChangesMade && screenChangesMade) {
+            // or the game somehow not doing some form of buffering (instant input romhacks /
+            // single-buffered fixed-origin VI rendering).
+            if (!fromEarlyPresent && !viDifferent && !fbChangesMade && (screenChangesMade || workloadWroteScreenFb)) {
                 viHistory.pushFactor(lastScreenFactorCounter);
                 lastScreenFactorCounter = 0;
             }

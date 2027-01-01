@@ -307,7 +307,7 @@ namespace RT64 {
 
         refreshRate = (uint32_t)displayMode->refresh_rate;
 #   elif defined(__ANDROID__)
-        refreshRate = 60;
+        refreshRate = (windowHandle.displayRefreshRate > 0) ? windowHandle.displayRefreshRate : 60;
 #   elif defined(__linux__)
         // Sourced from: https://stackoverflow.com/a/66865623
         XRRScreenResources *screenResources = XRRGetScreenResources(windowHandle.display, windowHandle.window);

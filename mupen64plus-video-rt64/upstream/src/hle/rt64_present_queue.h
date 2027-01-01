@@ -66,6 +66,7 @@ namespace RT64 {
         uint64_t offlineReadbackBufferSize = 0;
         ProfilingTimer presentProfiler = ProfilingTimer(120);
         std::atomic<uint64_t> presentCount{0};
+        uint64_t lastPresentedWorkloadId = 0;
         Timestamp presentTimestamp;
         VIHistory viHistory;
 
